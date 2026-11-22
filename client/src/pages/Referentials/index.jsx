@@ -1,11 +1,13 @@
 import { useState, useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { supabase } from '../../services/supabase'
-// Premier ecran branche sur la couche API. Le chemin est choisi par le
-// drapeau VITE_API_AREAS ; sans lui, tout passe par Supabase comme avant.
+// Premier ecran branche sur la couche API — et desormais le seul qui ne parle
+// plus a Supabase en direct : les deux adaptateurs ci-dessous choisissent le
+// chemin selon le drapeau VITE_API_AREAS. Sans lui, tout passe par Supabase
+// comme avant, et l'ecran ne sait pas lequel il utilise.
 import { registriesApi } from '../../services/registriesApi'
-import { revenueApi, FISCAL_MONTH_ORDER, CURRENT_FISCAL_YEAR } from '../../services/api'
+import { revenueApi } from '../../services/revenueApi'
+import { FISCAL_MONTH_ORDER, CURRENT_FISCAL_YEAR } from '../../services/api'
 import { useThemeStore } from '../../store/themeStore'
 import { PageHeader, Spinner } from '../../components/ui'
 import toast from 'react-hot-toast'
@@ -214,17 +216,24 @@ function RevenueManager() {
 
   // revenueApi.all lève en cas d'échec de lecture (au lieu de rendre []).
   const { data: allRev, isPending, isError: revError, refetch: refetchRev } = useQuery({ queryKey: ['monthly-revenue'], queryFn: revenueApi.all })
-  // Enregistrer remplace TOUTE l'année par la grille : sans les revenus existants
-  // (chargement en cours, ou lecture en échec → grille vide), ce serait effacer
-  // l'année. Bloqué aussi après un échec de relecture : la grille peut être périmée.
-  const canSave = allRev !== undefined && !revError
-  const { data: plants } = useQuery({
-    queryKey: ['plants'],
-    queryFn: async () => {
-      const { data } = await supabase.from('plants').select('id,name').eq('active', true).order('name')
-      return data || []
-    },
+  // Les usines sont les COLONNES de la grille, et enregistrer remplace
+  // l'année : sans elles, la grille n'affiche plus que « non ventilé » et la
+  // sauvegarde effacerait tous les revenus par usine. Cette lecture devait
+  // donc lever (elle ignorait son erreur) et entrer dans `canSave`.
+  //
+  // Elle passe par l'adaptateur des référentiels, pas par Supabase en direct :
+  // c'est la même table que l'onglet Usines de cette page. `activeOnly` garde
+  // exactement le filtre d'avant (`active = true`), NULL exclu des deux côtés.
+  const { data: plants, isError: plantsError, refetch: refetchPlants } = useQuery({
+    queryKey: ['plants', 'active'],
+    queryFn: () => registriesApi.list('plants', { activeOnly: true }),
   })
+
+  // Enregistrer remplace TOUTE l'année par la grille : sans les revenus
+  // existants (chargement en cours, ou lecture en échec → grille vide), ce
+  // serait effacer l'année. Bloqué aussi après un échec de relecture : la
+  // grille peut être périmée.
+  const canSave = allRev !== undefined && !revError && plants !== undefined && !plantsError
 
   const yearRows = useMemo(() => (allRev || []).filter(r => r.fiscal_year === fy), [allRev, fy])
 
@@ -247,22 +256,37 @@ function RevenueManager() {
   }, [yearRows])
 
   const saveMut = useMutation({
-    mutationFn: () => {
+    mutationFn: ({ allowEmpty }) => {
       const entries = []
       FISCAL_MONTH_ORDER.forEach(mo => cols.forEach(c => {
         const v = Number(draft[`${mo.fiscal}|${c}`])
         if (v > 0) entries.push({ fiscal_month: mo.fiscal, plant: c || null, revenue: v })
       }))
-      return revenueApi.saveYear(fy, entries)
+      return revenueApi.saveYear(fy, entries, { allowEmpty })
     },
     onSuccess: () => { qc.invalidateQueries(['monthly-revenue']); toast.success(t('common.save')) },
-    onError:   () => toast.error(t('common.error')),
+    // Le message du serveur, pas « une erreur est survenue » : c'est lui qui
+    // dit POURQUOI (année refusée, doublon de case, montant illisible).
+    onError:   (e) => toast.error(e?.message || t('common.error'), { duration: 8000 }),
   })
 
   const cellVal    = (fiscal, c) => Number(draft[`${fiscal}|${c}`]) || 0
   const monthTotal = fiscal => cols.reduce((s, c) => s + cellVal(fiscal, c), 0)
   const colTotal   = c => FISCAL_MONTH_ORDER.reduce((s, mo) => s + cellVal(mo.fiscal, c), 0)
   const grandTotal = cols.reduce((s, c) => s + colTotal(c), 0)
+
+  // Une grille entièrement vide EFFACE l'année — c'est le même verbe, remplacer.
+  // La couche API refuse ce cas sans `allowEmpty`, pour qu'une grille mal
+  // chargée ne vide pas les revenus en silence. Ici elle est chargée
+  // (`canSave` l'exige), donc le vide est un geste voulu : on le confirme et on
+  // le dit au serveur. Les deux chemins se comportent alors pareil.
+  const lancerSauvegarde = () => {
+    if (!canSave) return
+    const vide = grandTotal === 0
+    if (vide && yearRows.length > 0 &&
+        !window.confirm(t('referentials.revenues_clear_confirm', { year: fy }))) return
+    saveMut.mutate({ allowEmpty: vide })
+  }
   const money = v => '$' + Math.round(Number(v) || 0).toLocaleString()
 
   const thCls  = 'px-2 py-2 text-right text-xs font-medium text-gray-400 uppercase tracking-wide'
@@ -278,17 +302,19 @@ function RevenueManager() {
           </select>
         </div>
         <button className="btn-primary text-sm disabled:opacity-40 disabled:cursor-not-allowed"
-          onClick={() => { if (canSave) saveMut.mutate() }} disabled={!canSave || saveMut.isPending}>
+          onClick={lancerSauvegarde} disabled={!canSave || saveMut.isPending}>
           <i className="ti ti-device-floppy" aria-hidden="true" /> {saveMut.isPending ? t('common.loading') : t('common.save')}
         </button>
       </div>
       <p className="text-xs text-gray-400 mb-3">{t('referentials.revenues_hint')}</p>
-      {revError ? (
+      {(revError || plantsError) ? (
         // Pas de grille : vide, elle se lirait comme « aucun revenu saisi ».
+        // Une panne sur les usines est tout aussi grave — sans les colonnes,
+        // enregistrer effacerait les revenus par usine.
         <div role="alert" className="flex items-center gap-2 px-4 py-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-sm text-red-700 dark:text-red-300">
           <i className="ti ti-alert-triangle text-base" aria-hidden="true" />
-          <span className="flex-1">{t('referentials.revenues_load_error')}</span>
-          <button onClick={() => refetchRev()} className="btn-ghost text-xs py-1 px-2.5">{t('reports.data.retry')}</button>
+          <span className="flex-1">{revError ? t('referentials.revenues_load_error') : t('referentials.revenues_plants_error')}</span>
+          <button onClick={() => { refetchRev(); refetchPlants() }} className="btn-ghost text-xs py-1 px-2.5">{t('reports.data.retry')}</button>
         </div>
       ) : isPending ? <div className="flex justify-center p-6"><Spinner /></div> : (
         <div className="overflow-x-auto">

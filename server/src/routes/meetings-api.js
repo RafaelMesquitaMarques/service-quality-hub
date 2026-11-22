@@ -54,6 +54,22 @@ router.get('/', requireCan('read', 'meetings'), async (req, res) => {
 })
 
 /**
+ * GET /api/meetings/links — tous les liens occurrence ↔ réunion.
+ *
+ * DÉCLARÉE AVANT `/:id`, et ce n'est pas une question de style : Express
+ * essaie les routes dans l'ordre, `/:id` attraperait « links » comme
+ * identifiant, et la garde uuid répondrait 404 sans jamais dire pourquoi.
+ *
+ * Sert le badge « déjà passée en réunion » du sélecteur d'occurrences, la
+ * dernière lecture de l'écran qui n'avait pas d'adresse ici.
+ */
+router.get('/links', requireCan('read', 'meetings'), async (req, res) => {
+  const repo = meetingRepository(getKnex())
+  const links = await repo.findAllLinks()
+  res.json({ links, total: links.length })
+})
+
+/**
  * GET /api/meetings/:id — la réunion, son ordre du jour et ses actions.
  *
  * Une seule requête HTTP là où l'écran en fait trois (la réunion, les

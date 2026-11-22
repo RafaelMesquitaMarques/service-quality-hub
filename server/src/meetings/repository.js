@@ -92,6 +92,25 @@ function meetingRepository(trx) {
         .select(`${OCCURRENCE_VIEW}.*`)
     },
 
+    /**
+     * Tous les liens occurrence ↔ réunion, avec la date de la réunion.
+     *
+     * Le sélecteur d'occurrences signale « déjà passée en réunion le … », ce
+     * qui demande les liens des AUTRES réunions : il les veut donc tous. Une
+     * seule jointure, et les liens se comptent en centaines — pas de
+     * pagination, pour la même raison que la grille des revenus.
+     */
+    async findAllLinks() {
+      return trx(LINKS)
+        .join(MEETINGS, `${MEETINGS}.id`, `${LINKS}.meeting_id`)
+        .orderBy(`${MEETINGS}.meeting_date`, 'desc')
+        .select(
+          `${LINKS}.ticket_id`,
+          `${LINKS}.meeting_id`,
+          `${MEETINGS}.meeting_date`,
+        )
+    },
+
     async occurrenceExists(id) {
       const row = await trx(OCCURRENCE_TABLE).where({ id }).first('id')
       return Boolean(row)

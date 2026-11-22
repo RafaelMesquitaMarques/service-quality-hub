@@ -20,12 +20,21 @@ const ZONE = 'registries'
 
 /** Le nom de la table EST le nom de la ressource côté API (/api/brands…). */
 export const registriesApi = {
-  async list(table) {
+  /**
+   * @param {string} table
+   * @param {{activeOnly?: boolean}} options  n'écoute QUE les entrées actives,
+   *   pour les écrans qui proposent de choisir (les colonnes de la grille des
+   *   revenus, par exemple). Le filtre est `active = true` des deux côtés :
+   *   une entrée dont `active` est NULL reste exclue, comme avant.
+   */
+  async list(table, { activeOnly = false } = {}) {
     if (usesApi(ZONE)) {
-      const reponse = await api.get(`/api/${table}`)
+      const reponse = await api.get(`/api/${table}`, activeOnly ? { active: 'true' } : undefined)
       return reponse?.entries || []
     }
-    const { data, error } = await supabase.from(table).select('*').order('name')
+    let requete = supabase.from(table).select('*').order('name')
+    if (activeOnly) requete = requete.eq('active', true)
+    const { data, error } = await requete
     if (error) throw error
     return data || []
   },

@@ -202,6 +202,19 @@ async function main() {
         /^\d{4}-\d{2}-\d{2}$/.test(String(detail.data?.meeting?.meeting_date)),
         String(detail.data?.meeting?.meeting_date))
 
+      // `/links` est DECLAREE AVANT `/:id`. Sinon Express lit « links » comme
+      // un identifiant, la garde uuid repond 404, et rien ne dit pourquoi. Ce
+      // controle est la pour qu un reordonnancement des routes se voie.
+      const liens = await appelReunion('/links', { role: 'viewer' })
+      verifier('tous les liens occurrence-reunion : 200, pas 404',
+        liens.status === 200 && Array.isArray(liens.data?.links),
+        `statut ${liens.status}, ${liens.data?.links?.length} lien(s)`)
+      verifier('chaque lien porte sa date de reunion en AAAA-MM-JJ',
+        (liens.data?.links || []).length > 0
+          && liens.data.links.every(l => l.ticket_id && l.meeting_id
+            && /^\d{4}-\d{2}-\d{2}$/.test(String(l.meeting_date))),
+        String(liens.data?.links?.[0]?.meeting_date))
+
       verifier('reunion inconnue : 404',
         (await appelReunion('/' + UUID_RIEN, { role: 'admin' })).status === 404)
 

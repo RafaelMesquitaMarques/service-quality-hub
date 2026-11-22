@@ -910,7 +910,9 @@
     "no_departments": "Aucun département",
     "no_categories": "Aucune catégorie",
     "required": "« {{field}} » est obligatoire",
-    "revenues_load_error": "Impossible de lire les revenus enregistrés. L’enregistrement est désactivé pour ne pas écraser l’année avec une grille vide."
+    "revenues_load_error": "Impossible de lire les revenus enregistrés. L’enregistrement est désactivé pour ne pas écraser l’année avec une grille vide.",
+    "revenues_plants_error": "Impossible de lire la liste des usines. L’enregistrement est désactivé : sans les colonnes, la grille effacerait les revenus par usine.",
+    "revenues_clear_confirm": "Effacer tous les revenus de FY{{year}} ? L’année entière sera supprimée."
   },
   "import": {
     "title": "Import SAP / Excel",

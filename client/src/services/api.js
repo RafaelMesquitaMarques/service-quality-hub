@@ -440,49 +440,11 @@ export const reportApi = {
   },
 }
 
-// ─── Revenus mensuels (par année fiscale, ventilés par usine) ────────────────
-export const revenueApi = {
-  // Toutes les lignes. plant NULL = montant « non ventilé » (anciennes saisies
-  // globales, d'avant la ventilation par usine).
-  // Une erreur de lecture est levée (et non plus convertie en liste vide) : le
-  // tableau de bord affichait alors « pas de revenu » et un SC % absent, sans
-  // pouvoir distinguer une panne d'un revenu non saisi.
-  all: async () => {
-    const { data, error } = await supabase
-      .from('monthly_revenue')
-      .select('fiscal_year, fiscal_month, plant, revenue')
-      .order('fiscal_year').order('fiscal_month').order('plant')
-    if (error) throw error
-    return data || []
-  },
-  // Remplace toutes les lignes d'une année fiscale.
-  // entries: [{ fiscal_month, plant|null, revenue }] — seules les valeurs > 0
-  // sont écrites (un mois sans revenu n'apparaît pas sur le graphique SC Cost %).
-  // En une transaction via la fonction save_revenue_year (migration 2026-10-26) :
-  // l'ancien « DELETE puis INSERT » en deux requêtes effaçait l'année entière si
-  // l'insertion échouait. Repli sur l'ancien chemin tant que la migration n'est
-  // pas appliquée (fonction absente → PGRST202).
-  saveYear: async (fiscalYear, entries) => {
-    const rows = entries
-      .filter(e => Number(e.revenue) > 0)
-      .map(e => ({ fiscal_month: e.fiscal_month, plant: e.plant || null, revenue: Number(e.revenue) }))
-    const { error: rpcError } = await supabase.rpc('save_revenue_year', { p_fiscal_year: fiscalYear, p_rows: rows })
-    if (!rpcError) return true
-    if (rpcError.code !== 'PGRST202') throw rpcError
-
-    const { error: delError } = await supabase
-      .from('monthly_revenue')
-      .delete()
-      .eq('fiscal_year', fiscalYear)
-    if (delError) throw delError
-    if (rows.length === 0) return true
-    const now = new Date().toISOString()
-    const { error } = await supabase.from('monthly_revenue')
-      .insert(rows.map(r => ({ ...r, fiscal_year: fiscalYear, updated_at: now })))
-    if (error) throw error
-    return true
-  },
-}
+// ─── Revenus mensuels (par année fiscale, ventilés par usine) ────────────
+// Déménagés dans `services/revenueApi.js` : l'écran a deux chemins depuis le
+// 2026-11-22 (couche API ou Supabase, selon `VITE_API_AREAS`). Réexportés ici
+// pour que les appelants n'aient pas à changer d'adresse.
+export { revenueApi } from './revenueApi'
 
 // ─── Admin API ───────────────────────────────────────────────────────────────
 export const adminApi = {

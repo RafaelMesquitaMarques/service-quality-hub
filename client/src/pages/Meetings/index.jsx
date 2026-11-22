@@ -2,7 +2,11 @@ import { useState, useEffect, useMemo, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { supabase } from '../../services/supabase'
+// Les trois tables de la reunion (meetings, meeting_tickets, meeting_actions)
+// passent par l'adaptateur : couche API ou Supabase selon VITE_API_AREAS.
+// Les occurrences et leurs lignes restent sur leur propre chemin — elles
+// appartiennent a la zone « occurrences » et basculeront avec elle.
+import { meetingsApi } from '../../services/meetingsApi'
 import { ticketApi, fetchLineCostTotals, fetchOccurrenceLines, getFiscalYear, CURRENT_FISCAL_YEAR } from '../../services/api'
 import { useThemeStore } from '../../store/themeStore'
 import { PageHeader, Spinner } from '../../components/ui'
@@ -362,12 +366,8 @@ export default function MeetingsPage() {
 
 const meetingsQ = useQuery({
   queryKey: ['meetings-v2'],
-  queryFn: async () => {
-    const { data, error } = await supabase.from('meetings').select('*').order('meeting_date', { ascending: false })
-    if (error) throw error
-    return data || []
-  },
-  staleTime: 10 * 60 * 1000, // 10 minutos
+  queryFn: meetingsApi.list,
+  staleTime: 10 * 60 * 1000, // 10 minutes
   refetchOnWindowFocus: false,
 })
   const { data: meetings, isLoading: loadingMeetings } = meetingsQ
@@ -408,40 +408,29 @@ const meetingsQ = useQuery({
 
   // Les lectures LÈVENT leurs erreurs (plus de repli sur []) : React Query les
   // expose et la page affiche un message avec « Réessayer » (QueryError).
-  const ticketsQ = useQuery({
-    queryKey: ['meeting-tickets', selId],
-    queryFn: async () => {
-      if (!selId) return []
-      const { data, error } = await supabase.from('meeting_tickets').select('ticket_id, tickets(*)').eq('meeting_id', selId)
-      if (error) throw error
-      return (data || []).map(r => r.tickets)
-    },
+  //
+  // L'ordre du jour et les actions arrivent ENSEMBLE : c'est une seule adresse
+  // côté couche API (`GET /api/meetings/:id`), deux lectures parallèles côté
+  // Supabase. Avant, c'étaient deux requêtes indépendantes, qui pouvaient
+  // arriver dans le désordre et échouer séparément.
+  const detailQ = useQuery({
+    queryKey: ['meeting-detail', selId],
+    queryFn: () => meetingsApi.detail(selId),
     enabled: !!selId,
   })
-  const meetingTickets = ticketsQ.data
-
-  const actionsQ = useQuery({
-    queryKey: ['meeting-actions', selId],
-    queryFn: async () => {
-      if (!selId) return []
-      const { data, error } = await supabase.from('meeting_actions').select('*').eq('meeting_id', selId).order('created_at')
-      if (error) throw error
-      return data || []
-    },
-    enabled: !!selId,
-  })
-  const actions = actionsQ.data
+  // Les deux moitiés partagent donc un seul état d'erreur — si la requête
+  // échoue, ni l'ordre du jour ni les actions ne sont connus. Les anciens noms
+  // restent, pour que chaque endroit de l'écran dise ce qu'il affiche.
+  const ticketsQ = detailQ
+  const actionsQ = detailQ
+  const meetingTickets = detailQ.data?.occurrences
+  const actions = detailQ.data?.actions
 
   const prevMeeting = (meetings || []).find((m, i) => i === (meetings || []).findIndex(x => x.id === selId) + 1)
 
   const prevActionsQ = useQuery({
     queryKey: ['meeting-actions', prevMeeting?.id],
-    queryFn: async () => {
-      if (!prevMeeting?.id) return []
-      const { data, error } = await supabase.from('meeting_actions').select('*').eq('meeting_id', prevMeeting.id).order('created_at')
-      if (error) throw error
-      return data || []
-    },
+    queryFn: () => meetingsApi.actionsOf(prevMeeting?.id),
     enabled: !!prevMeeting?.id,
   })
   const prevActions = prevActionsQ.data
@@ -459,13 +448,9 @@ const meetingsQ = useQuery({
   // confirmation « déjà en réunion » dans le sélecteur.
   const meetingLinksQ = useQuery({
     queryKey: ['all-meeting-tickets'],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from('meeting_tickets')
-        .select('ticket_id, meeting_id, meetings(meeting_date)')
-      if (error) throw error
-      return data || []
-    },
+    // Rendus à plat par l'adaptateur : Supabase imbrique la date de réunion
+    // (`meetings: { meeting_date }`), la couche API la pose à côté.
+    queryFn: meetingsApi.links,
     enabled: showTicketPicker,
     staleTime: 60 * 1000,
   })
@@ -476,7 +461,7 @@ const meetingsQ = useQuery({
     for (const link of (meetingLinks || [])) {
       if (link.meeting_id === selId) continue        // ignore la réunion courante
       if (!m[link.ticket_id]) m[link.ticket_id] = []
-      m[link.ticket_id].push(link.meetings?.meeting_date)
+      m[link.ticket_id].push(link.meeting_date)
     }
     return m
   }, [meetingLinks, selId])
@@ -603,81 +588,62 @@ const meetingsQ = useQuery({
   const openAct   = actList.filter(a => a.status !== 'done').length
   const doneAct   = actList.filter(a => a.status === 'done').length
 
+  // L'adaptateur ne connaît pas `t` : il lève un CODE quand une écriture n'a
+  // touché aucune ligne (sous RLS, un UPDATE refusé ne lève rien). Côté couche
+  // API c'est le serveur qui répond 404, avec son propre message — et c'est
+  // celui-là qui s'affiche.
+  const messageErreur = (e) =>
+    e?.code === 'NOTHING_SAVED' ? t('common.nothing_saved') : (e?.message || t('common.error'))
+
   const saveNotesMut = useMutation({
-    mutationFn: async () => {
-      const { data, error } = await supabase.from('meetings')
-        .update({ notes, updated_at: new Date().toISOString() })
-        .eq('id', selId)
-        .select('id')
-      if (error) throw error
-      // Sous RLS, un UPDATE non autorisé ne renvoie PAS d'erreur : il touche
-      // zéro ligne. Sans ce contrôle l'écran annonçait « enregistré » alors que
-      // rien ne l'était — aucune réunion modifiée en six mois.
-      if (!data || data.length === 0) throw new Error(t('common.nothing_saved'))
-    },
+    mutationFn: () => meetingsApi.saveNotes(selId, notes),
     onSuccess: () => { queryClient.invalidateQueries(['meetings-v2']); toast.success(t('meeting.save_notes')) },
-    onError: () => toast.error(t('common.error')),
+    // Le message était jeté ici : « nothing_saved » était levé avec soin, puis
+    // remplacé par « une erreur est survenue ». C'est exactement l'écriture qui
+    // n'a rien enregistré pendant six mois — autant qu'elle le dise.
+    onError: (e) => toast.error(messageErreur(e)),
   })
 
   const addActionMut = useMutation({
-    mutationFn: async () => {
+    mutationFn: () => {
       if (!newAction.text) throw new Error(t('meeting.action_label'))
-      const { error } = await supabase.from('meeting_actions').insert({
-        meeting_id: selId, text: newAction.text, owner: newAction.owner || null, due: newAction.due || null, status: 'todo',
-      })
-      if (error) throw error
+      return meetingsApi.addAction(selId, newAction)
     },
     onSuccess: () => {
-      queryClient.invalidateQueries(['meeting-actions', selId])
+      queryClient.invalidateQueries(['meeting-detail', selId])
       setNewAction({ text:'', owner:'', due:'' })
       setShowActionForm(false)
       toast.success(t('meeting.new_action'))
     },
-    onError: (e) => toast.error(e.message),
+    onError: (e) => toast.error(messageErreur(e)),
   })
 
   const updateActionMut = useMutation({
-    mutationFn: async ({ id, status }) => {
-      const { data, error } = await supabase.from('meeting_actions').update({ status }).eq('id', id).select('id')
-      if (error) throw error
-      if (!data || data.length === 0) throw new Error(t('common.nothing_saved'))
-    },
-    onSuccess: () => queryClient.invalidateQueries(['meeting-actions', selId]),
+    mutationFn: ({ id, status }) => meetingsApi.setActionStatus(selId, id, status),
+    onSuccess: () => queryClient.invalidateQueries(['meeting-detail', selId]),
     // Sans onError, un échec passait inaperçu : le sélecteur revenait à son
     // ancienne valeur au prochain rendu, sans explication.
-    onError: (e) => toast.error(e?.message || t('common.error')),
+    onError: (e) => toast.error(messageErreur(e)),
   })
 
   const addTicketMut = useMutation({
-    mutationFn: async (ticketId) => {
-      const { error } = await supabase.from('meeting_tickets').upsert({ meeting_id: selId, ticket_id: ticketId })
-      if (error) throw error
-    },
-    onSuccess: () => { queryClient.invalidateQueries(['meeting-tickets', selId]); toast.success(t('meeting.add_ticket')) },
-    onError: (e) => toast.error(e?.message || t('common.error')),
+    mutationFn: (ticketId) => meetingsApi.addOccurrence(selId, ticketId),
+    onSuccess: () => { queryClient.invalidateQueries(['meeting-detail', selId]); toast.success(t('meeting.add_ticket')) },
+    onError: (e) => toast.error(messageErreur(e)),
   })
 
   const removeTicketMut = useMutation({
-    mutationFn: async (ticketId) => {
-      const { data, error } = await supabase.from('meeting_tickets').delete().eq('meeting_id', selId).eq('ticket_id', ticketId).select('ticket_id')
-      if (error) throw error
-      if (!data || data.length === 0) throw new Error(t('common.nothing_saved'))
-    },
-    onSuccess: () => queryClient.invalidateQueries(['meeting-tickets', selId]),
-    onError: (e) => toast.error(e?.message || t('common.error')),
+    mutationFn: (ticketId) => meetingsApi.removeOccurrence(selId, ticketId),
+    onSuccess: () => queryClient.invalidateQueries(['meeting-detail', selId]),
+    onError: (e) => toast.error(messageErreur(e)),
   })
 
   const deleteMeetingMut = useMutation({
-    mutationFn: async (id) => {
-      const { error: e1 } = await supabase.from('meeting_actions').delete().eq('meeting_id', id)
-      if (e1) throw e1
-      const { error: e2 } = await supabase.from('meeting_tickets').delete().eq('meeting_id', id)
-      if (e2) throw e2
-      const { data: deleted, error: e3 } = await supabase.from('meetings').delete().eq('id', id).select('id')
-      if (e3) throw e3
-      if (!deleted || deleted.length === 0) throw new Error(t('common.nothing_saved'))
-      return id
-    },
+    // La base cascade (`ON DELETE CASCADE` vers `meetings`) : côté couche API,
+    // supprimer l'en-tête suffit. Le chemin Supabase enchaîne quand même les
+    // trois suppressions, faute de garantie que la cascade soit permise au
+    // client par les anciennes politiques RLS.
+    mutationFn: (id) => meetingsApi.remove(id),
     onSuccess: (deletedId) => {
       // Update cache directly without refetch
       queryClient.setQueryData(['meetings-v2'], (old) =>
@@ -689,22 +655,22 @@ const meetingsQ = useQuery({
       }
       toast.success(t('meeting.deleted'))
     },
-    onError: (e) => toast.error(e.message || t('common.error')),
+    onError: (e) => toast.error(messageErreur(e)),
   })
 
   const createMeetingMut = useMutation({
-    mutationFn: async () => {
+    // Une seule réunion par date : un doublon répond 409 côté couche API, et
+    // viole la contrainte UNIQUE côté Supabase. Les deux portent un message.
+    mutationFn: () => {
       if (!newMeetingDate) throw new Error(t('meeting.meeting_date'))
-      const { data, error } = await supabase.from('meetings').insert({ meeting_date: newMeetingDate, type: 'quality_review', notes: '' }).select().single()
-      if (error) throw error
-      return data
+      return meetingsApi.create(newMeetingDate)
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries(['meetings-v2'])
       setSelId(data.id); setShowNewMeeting(false); setNewMeetingDate('')
       toast.success(t('meeting.new'))
     },
-    onError: (e) => toast.error(e.message),
+    onError: (e) => toast.error(messageErreur(e)),
   })
 
   // Query string des liens vers le détail d'une occurrence : porte la réunion ET

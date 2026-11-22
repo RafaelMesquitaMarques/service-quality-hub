@@ -910,7 +910,9 @@
     "no_departments": "No departments",
     "no_categories": "No categories",
     "required": "{{field}} is required",
-    "revenues_load_error": "Could not read the saved revenue. Saving is disabled so the year is not overwritten with an empty grid."
+    "revenues_load_error": "Could not read the saved revenue. Saving is disabled so the year is not overwritten with an empty grid.",
+    "revenues_plants_error": "Could not read the plant list. Saving is disabled: without the columns, the grid would wipe the per-plant revenue.",
+    "revenues_clear_confirm": "Clear all revenue for FY{{year}}? The whole year will be deleted."
   },
   "import": {
     "title": "Import SAP / Excel",

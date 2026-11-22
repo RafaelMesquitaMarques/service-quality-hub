@@ -131,6 +131,79 @@ Encore fallait-il que le message arrive à l'écran : les deux mutations
 affichaient `t('common.error')` et **jetaient** le message du serveur. Corrigé —
 sans quoi la protection aurait été invisible, donc inutile.
 
+## Deuxième écran : les revenus
+
+Même page que les référentiels, onglet Revenus. Un seul verbe compte :
+`PUT /api/revenue/:annee` **remplace** l'année entière — la grille ne
+s'enregistre pas case par case, et c'est l'adresse qui le dit.
+
+C'est la seule tranche où les deux chemins n'exécutent pas le même code côté
+serveur : Supabase appelle `save_revenue_year`, écrite en plpgsql ; la couche
+API exécute le service JS qui l'a portée. D'où la précaution dans
+`revenueApi.js` : les lignes sont normalisées **une seule fois**, avant de
+choisir le chemin. Si les deux filtraient différemment, une grille « vide »
+d'un côté serait non vide de l'autre.
+
+### Vider une année est un geste, pas un accident
+
+La couche API refuse d'enregistrer une liste vide sur une année qui contient
+des montants, sauf `allowEmpty` explicite : sans quoi une grille qui se
+soumettrait avant d'avoir chargé ses données effacerait l'année en silence.
+
+L'écran portait déjà cette garde sous un autre nom (`canSave`). Il ne reste
+donc que le cas voulu : l'utilisateur a vidé la grille lui-même. L'écran le
+**confirme** et passe `allowEmpty` — plutôt que de montrer à l'utilisateur un
+message qui parle d'un paramètre de requête.
+
+### Un chemin de perte de données trouvé en passant
+
+La liste des usines — les **colonnes** de la grille — ignorait son erreur de
+lecture. Sans colonnes, la grille ne montre plus que « non ventilé », et
+enregistrer, qui remplace l'année, **supprimait tous les revenus par usine**.
+`canSave` ne couvrait pas ce cas : les revenus, eux, s'étaient bien chargés.
+
+Cette lecture passe maintenant par l'adaptateur des référentiels (c'est la même
+table que l'onglet Usines de la page), lève son erreur, et entre dans
+`canSave`. Au passage, l'écran Référentiels ne parle plus du tout à Supabase
+en direct.
+
+## Troisième écran : les réunions
+
+Le premier écran où la bascule **retire** des requêtes au lieu de les déplacer.
+`GET /api/meetings/:id` rend la réunion, son ordre du jour et ses actions d'un
+coup. L'écran en faisait deux, qui pouvaient arriver dans le désordre et
+échouer séparément ; il n'en fait plus qu'une, avec un seul état d'erreur — si
+elle échoue, ni l'ordre du jour ni les actions ne sont connus, et c'est
+exactement ce que la page affiche.
+
+### Il manquait une adresse
+
+L'écran lit **tous** les liens occurrence ↔ réunion, pour signaler « déjà
+passée en réunion le … » dans le sélecteur. Rien ne rendait ça côté couche API.
+Un écran « basculé » qui a encore besoin de Supabase pour une pastille n'est
+pas basculé : `GET /api/meetings/links` a donc été ajoutée (413 liens
+aujourd'hui).
+
+Elle est **déclarée avant `/:id`**, et ce n'est pas une question de style :
+Express essaie les routes dans l'ordre, `/:id` attraperait « links » comme
+identifiant, et la garde uuid répondrait **404 sans jamais dire pourquoi**.
+Deux contrôles de `verify:routes` sont là pour qu'un réordonnancement se voie.
+
+### Le message jeté, encore
+
+`saveNotesMut` levait `nothing_saved` avec soin — le contrôle écrit après six
+mois de notes de réunion non enregistrées — puis son `onError` affichait
+« une erreur est survenue ». Même correction que sur les référentiels. Comme
+l'adaptateur ne connaît pas `t`, il lève un **code** et l'écran le traduit ;
+côté couche API, c'est le message du serveur qui arrive tel quel.
+
+### Ce qui ne bascule pas avec l'écran
+
+Les occurrences et leurs lignes (`ticketApi.list`, `fetchOccurrenceLines`)
+restent sur leur chemin : elles appartiennent à la zone « occurrences » et
+basculeront avec elle. Les zones sont indépendantes, l'écran peut donc être à
+moitié sur chaque — c'est voulu.
+
 ## Ce qui est vérifié, et ce qui ne l'est pas
 
 Vérifié le 2026-11-22 :
@@ -141,18 +214,40 @@ Vérifié le 2026-11-22 :
   arrive en `ApiError` avec son statut et son message, un 404, et un serveur
   injoignable. C'est la seule chose qu'un faux `fetch` ne peut pas dire : que
   les deux moitiés se comprennent ;
-- `npm run build` — le bundle se construit (9,5 s sur C:).
+- `npm run build` — le bundle se construit (10 s sur C:).
+
+Et le 2026-11-22, pour les revenus et les réunions : **99 contrôles** de
+`verify:routes` sur SQL Server (97 avant, plus les deux de `/meetings/links`),
+485 tests sans base.
+
+**Les adaptateurs eux-mêmes ne sont pas testés**, et c'est structurel : ils
+importent le client Supabase, qui a besoin de `import.meta.env`, donc ils ne se
+chargent pas sous Node. C'est précisément pourquoi la partie qui mérite des
+tests — construction d'url, jeton, correspondance des erreurs — vit dans
+`http.js`, qui n'importe ni Vite ni Supabase. Les adaptateurs restent minces
+exprès : un `if`, deux appels.
 
 **Pas vérifié : le clic.** Ouvrir l'écran et cliquer demande une session, donc
 des identifiants. Reste donc à faire, par quelqu'un qui peut se connecter :
-lever `VITE_API_AREAS=registries` contre un serveur joignable, et faire le tour
-des quatre actions — lister, créer, renommer, désactiver, supprimer.
+lever le drapeau contre un serveur joignable et faire le tour des écrans.
+
+```bash
+VITE_API_AREAS=registries,revenue,meetings
+```
+
+- **Référentiels** : lister, créer, renommer, désactiver, supprimer (une entrée
+  encore utilisée doit répondre 409 **avec son message**) ;
+- **Revenus** : charger une année, modifier une case, enregistrer ; vider la
+  grille entière et vérifier que la confirmation apparaît ;
+- **Réunions** : ouvrir une réunion, cocher une action, ajouter et retirer une
+  occurrence de l'ordre du jour, enregistrer des notes, créer une réunion à une
+  date **déjà prise** (409), en supprimer une.
 
 ## Ordre proposé pour la suite
 
-1. **Référentiels** — fait, derrière le drapeau.
-2. **Revenus** — même écran, même population, un seul verbe.
-3. **Réunions** — l'écran gagne une requête au lieu de trois.
+1. **Référentiels** — fait le 2026-11-22, derrière le drapeau.
+2. **Revenus** — fait le 2026-11-22.
+3. **Réunions** — fait le 2026-11-22.
 4. **Tableau de bord** et **jeu de données** — lecture seule, gros gain
    (deux requêtes au lieu de douze), mais très visibles : à faire quand la
    plomberie aura servi ailleurs.

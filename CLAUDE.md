@@ -288,12 +288,35 @@ logic with no database dependency (`npm run test:api`):
   The token comes from the **Supabase** session, which stays the authentication
   authority: `requireAuth` verifies that same token with `JWT_SECRET`. That
   is what lets screens switch one at a time without touching sign-in.
-- `client/src/services/registriesApi.js` — one adapter per area; both paths
-  return the same shape, so the screen never knows which one it used.
-- **Référentiels** is the first screen switched. With the flag on, deleting an
-  entry still in use answers **409** instead of succeeding silently — and the
-  screen now shows the server's message, where both mutations used to throw it
-  away behind `t('common.error')`.
+- `client/src/services/registriesApi.js`, `revenueApi.js`, `meetingsApi.js` —
+  one adapter per area; both paths return the same shape, so the screen never
+  knows which one it used. **The adapters cannot be unit-tested**: they import
+  the Supabase client, which needs `import.meta.env`, so they do not load under
+  Node. That is why the part worth testing — url building, token, error
+  mapping — lives in `http.js`, and why the adapters stay thin.
+- **Three screens switched** (2026-11-22): **Référentiels**, **Revenus** (same
+  page) and **Réunions**. Neither page talks to Supabase directly any more.
+  With the flag on, deleting a registry entry still in use answers **409**
+  instead of succeeding silently — and the screen now shows the server's
+  message, where both mutations used to throw it away behind
+  `t('common.error')`. `saveNotesMut` on the meetings screen did the same to
+  `nothing_saved`, the check written after six months of unsaved notes.
+- **Revenus** is the only area whose two paths run different server code
+  (plpgsql `save_revenue_year` vs the JS service that ported it), so
+  `revenueApi.js` normalises the rows **once**, before choosing — otherwise a
+  grid that is "empty" on one side would not be on the other, and the
+  `allowEmpty` guard would fire at different moments. Clearing a whole year is
+  confirmed in the screen, which then passes `allowEmpty`. Found on the way:
+  the plant list — the grid's **columns** — swallowed its read error, and
+  saving, which *replaces* the year, then wiped every per-plant amount.
+- **Réunions** is the first screen where the switch **removes** requests:
+  `GET /api/meetings/:id` returns the meeting, its agenda and its actions at
+  once, so one query replaces two and carries one error state. It needed one
+  new address, `GET /api/meetings/links` (the "already discussed on …" badge),
+  **declared before `/:id`** — Express tries routes in order, so `/:id` would
+  read "links" as an id and the uuid guard would answer 404 with no
+  explanation. Occurrences and their lines stay on their own path: zones are
+  independent, so a screen can be half on each.
 
 ### Schema conversion (done 2026-11-22)
 
