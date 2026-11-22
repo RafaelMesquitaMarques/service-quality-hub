@@ -42,6 +42,8 @@ const { dashboardRepository } = require('../src/dashboard/repository')
 const { datasetRepository } = require('../src/dataset/repository')
 const datasetService = require('../src/dataset/service')
 const { userRepository } = require('../src/users/repository')
+const { photoRepository } = require('../src/photos/repository')
+const photoStorage = require('../src/photos/storage')
 
 function connectionString() {
   if (process.env.DATABASE_URL) return process.env.DATABASE_URL
@@ -892,6 +894,84 @@ async function main() {
     const desactivesApres = Number((await db('user_profiles').where({ active: false }).count({ n: '*' }).first()).n)
     verifier('aucun compte n est reste desactive par la sonde',
       desactivesApres === desactivesAvant, `${desactivesApres} / ${desactivesAvant}`)
+
+    // ── 16. Photos : la base, puis le partage de fichiers ───────────────────
+    console.log('\n16. Photos : metadonnees et stockage')
+
+    const occAvecPhotos = await db('ticket_photos')
+      .whereNotNull('ticket_id')
+      .groupBy('ticket_id').select('ticket_id')
+      .count({ n: '*' }).orderBy('n', 'desc').first()
+
+    if (!occAvecPhotos) {
+      console.log('  (aucune photo en base — bloc saute)')
+    } else {
+      const attendu = Number(occAvecPhotos.n)
+      try {
+        await db.transaction(async (trx) => {
+          const repo = photoRepository(trx)
+
+          const toutes = await repo.findByOccurrence(occAvecPhotos.ticket_id)
+          verifier('les photos de l occurrence sont rendues', toutes.length === attendu,
+            `${toutes.length} / ${attendu}`)
+
+          const entete = await repo.findByOccurrence(occAvecPhotos.ticket_id, { lineId: null })
+          const enteteAttendu = Number((await trx('ticket_photos')
+            .where({ ticket_id: occAvecPhotos.ticket_id }).whereNull('line_id')
+            .count({ n: '*' }).first()).n)
+          verifier('line_id a null distingue les photos de l en-tete',
+            entete.length === enteteAttendu, `${entete.length} / ${enteteAttendu}`)
+
+          verifier('findById sur un identifiant absent renvoie null',
+            (await repo.findById(UUID_ABSENT)) === null)
+          verifier('remove sur un identifiant absent renvoie null',
+            (await repo.remove(UUID_ABSENT)) === null)
+
+          const une = toutes[0]
+          const supprimee = await repo.remove(une.id)
+          verifier('la suppression rend la ligne, avec son chemin',
+            supprimee && supprimee.id === une.id && 'path' in supprimee)
+
+          throw new Error('__ROLLBACK_VOULU__')
+        })
+      } catch (e) { if (e.message !== '__ROLLBACK_VOULU__') throw e }
+
+      verifier('les photos sont revenues apres le rollback',
+        Number((await db('ticket_photos').where({ ticket_id: occAvecPhotos.ticket_id })
+          .count({ n: '*' }).first()).n) === attendu)
+    }
+
+    // ── Le partage de fichiers ──────────────────────────────────────────────
+    //
+    // Le chemin du partage n est PAS dans ce depot, qui est public : il arrive
+    // par PHOTO_STORAGE_ROOT. Sans lui, le bloc se saute.
+    if (!process.env.PHOTO_STORAGE_ROOT) {
+      console.log('  (PHOTO_STORAGE_ROOT absent — stockage non verifie)')
+    } else {
+      const st = photoStorage.fileStorage()
+      const sonde = `tickets/__sonde__/${Date.now()}.jpg`
+      const contenu = Buffer.from('sonde de verification ' + new Date().toISOString())
+
+      try {
+        await st.write(sonde, contenu)
+        verifier('ecriture sur le partage', await st.exists(sonde))
+        verifier('la taille relue correspond', (await st.size(sonde)) === contenu.length)
+        verifier('effacement', (await st.remove(sonde)) === true)
+        verifier('le fichier a bien disparu', (await st.exists(sonde)) === false)
+        verifier('effacer un fichier deja absent n est pas une erreur',
+          (await st.remove(sonde)) === false)
+      } catch (e) {
+        verifier('acces au partage de fichiers', false, String(e.message).slice(0, 70))
+      }
+
+      // Le confinement, contre la VRAIE arborescence : on ne doit pas pouvoir
+      // sortir du sous-dossier d environnement, ni atteindre celui d a cote.
+      for (const evasion of ['../prod/x.jpg', '../../x.jpg', '/etc/passwd', '..\\qa\\x.jpg']) {
+        let refuse = false
+        try { st.resoudre(evasion) } catch { refuse = true }
+        verifier(`chemin « ${evasion} » refuse`, refuse)
+      }
+    }
 
     console.log(`\n${echecs === 0 ? 'TOUT PASSE' : echecs + ' ECHEC(S)'}`)
   } finally {

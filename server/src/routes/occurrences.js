@@ -15,6 +15,7 @@ const { requireCan, requireCanOn } = require('../middleware/authorize')
 const { gardeUuidParam } = require('../middleware/uuid')
 const { getKnex } = require('../db/knex')
 const { occurrenceRepository, VIEW } = require('../occurrences/repository')
+const { fileStorage } = require('../photos/storage')
 const {
   createOccurrence, updateOccurrence, deleteOccurrence,
 } = require('../occurrences/service')
@@ -32,6 +33,10 @@ router.param('id', gardeUuidParam)
 // l'adresse. L'ordre de déclaration ne décide de rien : `/:id` ne couvre
 // qu'un seul segment, il ne peut donc pas absorber `/:id/lines`.
 router.use('/:id/lines', require('./occurrence-lines'))
+// Les photos, meme forme : fichiers sur le partage interne, servis derriere
+// l authentification. A ne pas confondre avec routes/photos.js, l ancien
+// module monte sous /api/tickets, qui depose dans le seau public.
+router.use('/:id/photos', require('./occurrence-photos'))
 
 // Filtres acceptés sur la liste. Repris de `ticketApi.list` côté client :
 // l'API doit couvrir ce que l'écran fait déjà, pas ce qu'on aimerait qu'il fasse.
@@ -145,17 +150,34 @@ router.patch('/:id',
  *
  * La base cascade (lignes, photos, historique, liens de réunion), donc une
  * seule suppression suffit. Les fichiers du stockage, eux, ne participent à
- * aucune transaction : leurs chemins sont renvoyés pour être effacés APRÈS le
- * commit. Le câblage de cet effacement attend que la destination du stockage
- * soit tranchée — l'écrire maintenant serait du travail à jeter.
+ * aucune transaction : leurs chemins sont relevés avant, et effacés APRÈS le
+ * commit — dans cet ordre, le pire cas est un fichier orphelin, qui ne coûte
+ * que de l'espace. Le client fait l'inverse et laisse des vignettes cassées.
+ *
+ * Un effacement qui échoue ne défait PAS une suppression déjà validée : la
+ * réponse dit combien de fichiers sont partis, et le reste se voit dans les
+ * journaux.
  */
 router.delete('/:id', requireCan('delete', 'occurrences'), async (req, res) => {
   const resultat = await getKnex().transaction((trx) =>
     deleteOccurrence({ repo: occurrenceRepository(trx), id: req.params.id }))
 
+  let effaces = 0
+  if (resultat.storagePaths.length > 0) {
+    const storage = fileStorage()
+    for (const chemin of resultat.storagePaths) {
+      try {
+        if (await storage.remove(chemin)) effaces++
+      } catch (e) {
+        console.warn(`occurrence ${resultat.occurrence.id} : fichier « ${chemin} » non efface — ${e.message}`)
+      }
+    }
+  }
+
   res.json({
     deleted: resultat.occurrence.id,
     storagePaths: resultat.storagePaths,
+    filesRemoved: effaces,
   })
 })
 

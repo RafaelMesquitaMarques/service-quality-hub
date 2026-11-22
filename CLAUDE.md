@@ -236,6 +236,21 @@ logic with no database dependency (`npm run test:api`):
   so a profile cannot exist without an auth account. Reads stay open, but a
   non-admin no longer receives other people's **email** or `perm_*`.
 
+- `server/src/photos/` — the photos and videos, now on the internal file
+  share instead of the **public** Supabase bucket: a file only comes out
+  through `GET /api/occurrences/:id/photos/:photoId/content`, behind
+  authentication. New rows carry a **relative** url, where the 1546 existing
+  ones carry an absolute `supabase.co` one — which is exactly what forces a
+  rewrite at migration time. No SQL transaction covers a filesystem, so the
+  whole module is about **ordering**: on upload the file goes first and is
+  erased if the row fails; on delete the row goes first and the file **after
+  the commit** — an orphan file only costs space, a row pointing at nothing
+  breaks a screen. `storage.js` confines every path under the root by
+  checking the **resolved** path, never the input string, separator included;
+  a new photo's path is built server-side and only the extension of the
+  original filename survives. HEIC conversion and video normalisation stay
+  client-side (`normalizeMediaFile`).
+
 Design notes and the endpoint inventory live in `docs/migration-azure/`.
 Target engine is **SQL Server** (see `docs/migration-azure/`). Its collation is
 case-insensitive but **codepage 1252, not UTF-8** — so every text column must be
@@ -249,7 +264,11 @@ nothing answers 404, never 200.
 
 **Client** (`client/.env.local`): `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_API_URL`
 
-**Server** (`server/.env`): `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `JWT_SECRET`, `CORS_ORIGIN`, `PORT`
+**Server** (`server/.env`): `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `JWT_SECRET`, `CORS_ORIGIN`, `PORT`, `DATABASE_URL`, `PHOTO_STORAGE_ROOT`
+
+`PHOTO_STORAGE_ROOT` is the per-environment subfolder of the internal file
+share where photos live (`…\checkmate\dev`, `\qa` or `\prod`). The path
+itself is never written in this repository, which is public.
 
 ### Deployment
 

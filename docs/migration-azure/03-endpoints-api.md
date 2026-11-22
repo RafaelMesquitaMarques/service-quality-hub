@@ -21,9 +21,9 @@ Il complète [02-modele-autorisation.md](02-modele-autorisation.md), qui dit
 | Utilisateurs (invitation, mot de passe, avatar) | en attente — authentification et stockage |
 | Tableau de bord (`/dashboard`) | **fait** (2026-11-22) |
 | Jeu de données des rapports (`/reports/dataset`) | **fait** (2026-11-22) |
-| Photos | en attente — la destination du stockage conditionne le dessin |
+| Photos | **fait** (2026-11-22) |
 
-356 tests sans base (`npm run test:api`), plus deux scripts qui vérifient
+392 tests sans base (`npm run test:api`), plus deux scripts qui vérifient
 contre la vraie base sans rien y changer : `npm run verify:repository`
 (tout ce qui écrit se passe dans une transaction annulée) et
 `npm run verify:routes` (aucune écriture — les requêtes de modification
@@ -143,7 +143,80 @@ est bien en `ON DELETE SET NULL`, donc supprimer une ligne ne perd aucune
 photo — 27 photos ont survécu à la suppression de leur ligne. Rien à effacer du
 stockage, contrairement à la suppression d'une occurrence.
 
-### Photos
+### Photos — **FAIT le 2026-11-22**
+
+```
+GET    /api/occurrences/:id/photos               ?line_id=<uuid> ou ?line_id=none
+POST   /api/occurrences/:id/photos               multipart, champ « file »
+GET    /api/occurrences/:id/photos/:photoId/content
+DELETE /api/occurrences/:id/photos/:photoId
+```
+
+Les fichiers vivent désormais sur le partage interne — la destination a été
+tranchée le 2026-11-19 : `\\qsfile01…\data\checkmate`, compte de service
+dédié, héritage des permissions cassé, un sous-dossier par environnement.
+`PHOTO_STORAGE_ROOT` désigne ce sous-dossier ; il n'est pas écrit dans ce
+dépôt, qui est public.
+
+**Ce que la tranche referme.** Le seau Supabase est **public** : n'importe qui
+ayant l'URL voit les photos de réclamation client, sans être connecté. Ici un
+fichier ne sort que par `/content`, derrière l'authentification, et la
+réponse est marquée `Cache-Control: private`. L'URL seule ne donne plus rien.
+
+**Et ce qu'elle évite pour la prochaine migration.** Les 1 546 lignes
+existantes portent une URL **absolue** vers `…supabase.co` — c'est
+précisément ce qui oblige à toutes les réécrire. Les nouvelles portent une
+adresse **relative**, qui survit à un changement de machine, de domaine et de
+port.
+
+#### L'ordre des deux moitiés
+
+Aucune transaction SQL ne couvre un système de fichiers. Tout ce module
+consiste à choisir l'ordre, et le choix se fait toujours de la même façon :
+préférer un **fichier orphelin**, qui ne coûte que de l'espace, à une **ligne
+qui pointe vers rien**, qui casse un écran.
+
+| | |
+|---|---|
+| Ajout | le fichier d'abord, la ligne ensuite ; si la ligne échoue, le fichier est effacé |
+| Suppression | la ligne d'abord, le fichier **après le commit** |
+
+Le client fait l'inverse à la suppression — il efface le fichier puis la
+ligne — si bien qu'un échec ensuite laisse une vignette cassée pour toujours.
+La suppression d'une **occurrence** entière est câblée de la même façon :
+`deleteOccurrence` relevait déjà les chemins avant la cascade, ils sont
+maintenant effacés après le commit.
+
+#### Le point dur : le confinement des chemins
+
+`ticket_photos.path` vient de la base, mais il a été fabriqué à partir d'un
+nom de fichier fourni par l'utilisateur. Un chemin qui remonte
+(`../../../etc/passwd`), un chemin absolu, un nom qui se fait passer pour un
+chemin UNC : s'ils passent, une « lecture de photo » sert n'importe quel
+fichier du serveur, et une suppression efface n'importe quoi.
+
+La vérification porte sur le chemin **résolu**, jamais sur la chaîne d'entrée —
+filtrer « .. » à la main se contourne toujours, comparer le résultat non. Et la
+comparaison inclut le séparateur, sans quoi un dossier voisin nommé
+`checkmate-autre` passerait pour une racine `checkmate`.
+
+Pour une nouvelle photo, le chemin est fabriqué **côté serveur** : seule
+l'extension du nom d'origine survit, réduite à huit caractères alphanumériques.
+Le nom d'origine est conservé à part, dans `name`.
+
+Vérifié contre le **vrai partage** le 2026-11-22 : écriture, relecture de la
+taille, effacement, et quatre tentatives d'évasion refusées — dont
+`../prod/x.jpg`, qui prouve qu'un environnement ne peut pas atteindre celui
+d'à côté.
+
+#### Ce qui reste dehors
+
+La conversion HEIC et la normalisation des vidéos se font **côté client**
+(`normalizeMediaFile`), avant l'envoi — elles y restent. L'annotation d'une
+photo réécrit un fichier existant : c'est un ajout, pas un portage, et il
+attend que les écrans basculent.
+
+### L'inventaire d'origine
 ```
 GET    /occurrences/:id/photos  POST   /occurrences/:id/photos
 PATCH  /photos/:id              DELETE /photos/:id

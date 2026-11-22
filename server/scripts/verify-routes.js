@@ -427,6 +427,47 @@ async function main() {
     verifier('un admin ne se supprime pas lui-meme : 403',
       (await appelCompte('/' + comptes.admin, { role: 'admin', methode: 'DELETE' })).status === 403)
 
+    console.log('\n15. Photos d occurrence')
+    //
+    // AUCUNE ecriture : le seul POST envoye est refuse par la route.
+    const photoTemoin = await db('ticket_photos').whereNotNull('ticket_id').first('id', 'ticket_id')
+
+    if (!photoTemoin) {
+      console.log('  (aucune photo en base — bloc saute)')
+    } else {
+      const base = `/${photoTemoin.ticket_id}/photos`
+      const liste = await appel(base, { role: 'viewer', racine: RACINE + '/occurrences' })
+      verifier('un viewer lit les photos d une occurrence : 200', liste.status === 200,
+        `${liste.data?.total} photo(s)`)
+      verifier('le filtre line_id=none est accepte',
+        (await appel(base + '?line_id=none', { role: 'viewer', racine: RACINE + '/occurrences' })).status === 200)
+      verifier('un line_id mal forme : 400',
+        (await appel(base + '?line_id=abc', { role: 'viewer', racine: RACINE + '/occurrences' })).status === 400)
+
+      verifier('un viewer n ajoute pas de photo : 403',
+        (await appel(base, { role: 'viewer', methode: 'POST', racine: RACINE + '/occurrences' })).status === 403)
+      verifier('un viewer n en supprime pas : 403',
+        (await appel(`${base}/${photoTemoin.id}`,
+          { role: 'viewer', methode: 'DELETE', racine: RACINE + '/occurrences' })).status === 403)
+
+      verifier('photo inconnue : 404',
+        (await appel(`${base}/${UUID_RIEN}/content`,
+          { role: 'admin', racine: RACINE + '/occurrences' })).status === 404)
+
+      if (!process.env.PHOTO_STORAGE_ROOT) {
+        console.log('  (PHOTO_STORAGE_ROOT absent — lecture du fichier non verifiee)')
+      } else {
+        // Les fichiers vivent encore dans le seau Supabase : sur le partage,
+        // ils sont absents. Une ligne qui pointe vers un fichier manquant doit
+        // repondre 404, pas 500 — c est aussi le cas des 7 lignes orphelines
+        // relevees le 2026-11-18.
+        const contenu = await appel(`${base}/${photoTemoin.id}/content`,
+          { role: 'admin', racine: RACINE + '/occurrences' })
+        verifier('fichier absent du partage : 404, jamais 500',
+          contenu.status === 404, 'recu ' + contenu.status)
+      }
+    }
+
     console.log(`\n${echecs === 0 ? 'TOUT PASSE' : echecs + ' ECHEC(S)'}`)
   } finally {
     serveur.close()
