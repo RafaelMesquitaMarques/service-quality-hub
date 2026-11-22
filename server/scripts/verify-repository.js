@@ -41,6 +41,7 @@ const reportService = require('../src/reports/service')
 const { dashboardRepository } = require('../src/dashboard/repository')
 const { datasetRepository } = require('../src/dataset/repository')
 const datasetService = require('../src/dataset/service')
+const { userRepository } = require('../src/users/repository')
 
 function connectionString() {
   if (process.env.DATABASE_URL) return process.env.DATABASE_URL
@@ -812,6 +813,85 @@ async function main() {
         .every(c => c in (jeu.tickets[0] || {})),
       Object.keys(jeu.tickets[0] || {}).length + ' colonnes')
     verifier('loadedAt est horodate', typeof jeu.loadedAt === 'string' && jeu.loadedAt.length > 10)
+
+    // ── 15. Comptes : supprimer ou desactiver ───────────────────────────────
+    //
+    // Portage de admin_remove_user (plpgsql). Ce qui se verifie ici ne peut pas
+    // l etre sans base : que PostgreSQL leve bien 23503 quand le compte est
+    // reference, et que le POINT DE REPRISE laisse la transaction utilisable —
+    // sans lui, la desactivation de repli echouerait a son tour.
+    console.log('\n15. Comptes : supprimer ou desactiver — annule')
+
+    // Qui est reference quelque part ? Cinq cles etrangeres, sans ON DELETE.
+    const referenceIds = new Set()
+    for (const [table, colonne] of [
+      ['tickets', 'created_by'], ['tickets', 'assigned_to'],
+      ['ticket_history', 'changed_by'], ['ticket_photos', 'uploaded_by'],
+      ['meetings', 'created_by'],
+    ]) {
+      for (const id of await db(table).whereNotNull(colonne).distinct(colonne).pluck(colonne)) {
+        referenceIds.add(id)
+      }
+    }
+    const tousProfils = await db('user_profiles').pluck('id')
+    const libres = tousProfils.filter(id => !referenceIds.has(id))
+    const desactivesAvant = Number((await db('user_profiles').where({ active: false }).count({ n: '*' }).first()).n)
+    console.log(`   ${tousProfils.length} comptes, dont ${referenceIds.size} references ailleurs et ${libres.length} libres`)
+
+    try {
+      await db.transaction(async (trx) => {
+        const repo = userRepository(trx)
+
+        const tous = await repo.findAll()
+        verifier('tous les comptes sont rendus', tous.length === tousProfils.length,
+          `${tous.length} / ${tousProfils.length}`)
+        verifier('le nom de l usine accompagne le profil',
+          tous.some(u => u.plant_name != null) || tous.every(u => u.plant_id == null))
+        const sansUsine = tous.filter(u => u.plant_id == null).length
+        const sansUsineAttendu = Number((await trx('user_profiles').whereNull('plant_id').count({ n: '*' }).first()).n)
+        verifier('la jointure EXTERNE garde les comptes sans usine',
+          sansUsine === sansUsineAttendu, `${sansUsine} / ${sansUsineAttendu}`)
+
+        verifier('update sur un identifiant absent renvoie null',
+          (await repo.update(UUID_ABSENT, { language: 'en' })) === null)
+        verifier('tryDeleteProfile sur un identifiant absent renvoie null',
+          (await repo.tryDeleteProfile(UUID_ABSENT)) === null)
+
+        // LE cas : un compte qui a laisse des traces.
+        const [referenceeId] = [...referenceIds]
+        if (!referenceeId) {
+          console.log('  (aucun compte reference — cas saute)')
+        } else {
+          const r = await repo.tryDeleteProfile(referenceeId)
+          verifier('un compte reference ailleurs n est PAS supprime',
+            r && r.outcome === 'referenced', JSON.stringify(r))
+          // Si le point de reprise n avait pas fait son office, la transaction
+          // serait avortee et cette lecture leverait.
+          verifier('le point de reprise laisse la transaction utilisable',
+            !!(await trx('user_profiles').where({ id: referenceeId }).first('id')))
+          const desactive = await repo.update(referenceeId, { active: false, updated_at: new Date().toISOString() })
+          verifier('la desactivation de repli aboutit', desactive && desactive.active === false)
+        }
+
+        if (libres.length === 0) {
+          console.log('  (aucun compte sans trace — suppression reelle non verifiee)')
+        } else {
+          const r = await repo.tryDeleteProfile(libres[0])
+          verifier('un compte sans trace est reellement supprime',
+            r && r.outcome === 'deleted', JSON.stringify(r && r.outcome))
+          verifier('et il a bien disparu de la table',
+            !(await trx('user_profiles').where({ id: libres[0] }).first('id')))
+        }
+
+        throw new Error('__ROLLBACK_VOULU__')
+      })
+    } catch (e) { if (e.message !== '__ROLLBACK_VOULU__') throw e }
+
+    verifier('tous les comptes sont revenus apres le rollback',
+      Number((await db('user_profiles').count({ n: '*' }).first()).n) === tousProfils.length)
+    const desactivesApres = Number((await db('user_profiles').where({ active: false }).count({ n: '*' }).first()).n)
+    verifier('aucun compte n est reste desactive par la sonde',
+      desactivesApres === desactivesAvant, `${desactivesApres} / ${desactivesAvant}`)
 
     console.log(`\n${echecs === 0 ? 'TOUT PASSE' : echecs + ' ECHEC(S)'}`)
   } finally {

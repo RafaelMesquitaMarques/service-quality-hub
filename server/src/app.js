@@ -21,6 +21,7 @@ const revenueRoutes = require('./routes/revenue')
 const reportRoutes = require('./routes/reports')
 const dashboardRoutes = require('./routes/dashboard')
 const datasetRoutes = require('./routes/dataset')
+const userRoutes = require('./routes/users')
 
 const app = express()
 
@@ -51,6 +52,7 @@ app.use('/api/revenue',        revenueRoutes)
 app.use('/api/reports/dataset', datasetRoutes)
 app.use('/api/reports',        reportRoutes)
 app.use('/api/dashboard',      dashboardRoutes)
+app.use('/api/users',          userRoutes)
 
 // Global error handler
 app.use((err, req, res, next) => {

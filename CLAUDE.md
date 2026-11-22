@@ -217,6 +217,25 @@ logic with no database dependency (`npm run test:api`):
   (`router.param('id', gardeUuidParam)`, plus `exigerUuids` for params that
   come from a nested router's mount path, where `router.param` does not fire).
 
+- `server/src/users/` — the user profiles, roles and `perm_*` overrides.
+  Ports **two** database objects that will not survive the engine change. The
+  `user_profiles_guard_privileges` trigger carries the real rule, far narrower
+  than `selfOrAdmin` suggests: a non-admin may change only their **language**
+  and `must_change_password`, even on their own profile — otherwise "everyone
+  edits their own profile" would mean "everyone makes themselves admin". Same
+  USING/WITH CHECK split as the saved reports. Two lockout guards: an admin may
+  not change their own role (`canChangeRole`) nor deactivate themselves.
+  `admin_remove_user` becomes `tryDeleteProfile`: delete if possible,
+  **deactivate** if referenced — five foreign keys point at `user_profiles`
+  with no `ON DELETE`, so anyone who created an occurrence is undeletable.
+  The attempt runs inside a **savepoint**: a constraint violation aborts the
+  running transaction in PostgreSQL, so without it the fallback would fail too
+  (error `23503` here, `547` on SQL Server). Invitation, password reset and
+  avatar upload stay out — they belong to authentication and storage, both
+  still undecided; `user_profiles.id` is a foreign key to `auth.users(id)`,
+  so a profile cannot exist without an auth account. Reads stay open, but a
+  non-admin no longer receives other people's **email** or `perm_*`.
+
 Design notes and the endpoint inventory live in `docs/migration-azure/`.
 Target engine is **SQL Server** (see `docs/migration-azure/`). Its collation is
 case-insensitive but **codepage 1252, not UTF-8** — so every text column must be

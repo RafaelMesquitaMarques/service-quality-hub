@@ -17,12 +17,13 @@ Il complète [02-modele-autorisation.md](02-modele-autorisation.md), qui dit
 | Référentiels (5 tables) | **fait** (2026-11-22) |
 | Revenus | **fait** (2026-11-22) |
 | Rapports enregistrés | **fait** (2026-11-22) |
-| Utilisateurs | à faire |
+| Utilisateurs (profils) | **fait** (2026-11-22) |
+| Utilisateurs (invitation, mot de passe, avatar) | en attente — authentification et stockage |
 | Tableau de bord (`/dashboard`) | **fait** (2026-11-22) |
 | Jeu de données des rapports (`/reports/dataset`) | **fait** (2026-11-22) |
 | Photos | en attente — la destination du stockage conditionne le dessin |
 
-326 tests sans base (`npm run test:api`), plus deux scripts qui vérifient
+356 tests sans base (`npm run test:api`), plus deux scripts qui vérifient
 contre la vraie base sans rien y changer : `npm run verify:repository`
 (tout ce qui écrit se passe dans une transaction annulée) et
 `npm run verify:routes` (aucune écriture — les requêtes de modification
@@ -493,11 +494,88 @@ C'est le bogue des dates à J-1 que le client a déjà payé une fois, d'où
 est aussi exactement ce que renvoie PostgREST aujourd'hui — le navigateur ne
 verra donc aucune différence à la bascule.
 
-### Administration
+### Comptes utilisateurs — **FAIT le 2026-11-22**
+
 ```
-GET    /users             POST   /users          (invitation)
-PATCH  /users/:id         DELETE /users/:id
-POST   /users/:id/avatar  GET    /admin/stats
+GET    /api/users
+GET    /api/users/:id
+PATCH  /api/users/:id
+DELETE /api/users/:id      supprime, ou désactive si le compte a laissé des traces
+```
+
+Cette tranche porte **deux** objets de base de données qui ne survivront pas au
+changement de moteur, et c'est ce qui la rend intéressante.
+
+**Le déclencheur `user_profiles_guard_privileges`** (plpgsql) porte la vraie
+règle, et elle est bien plus étroite que ce que la matrice laisse croire.
+`policy.js` dit `selfOrAdmin` — « son propre profil, ou n'importe lequel si
+l'on est administrateur ». Prise seule, cette règle voudrait dire que **chacun
+peut se nommer administrateur**. Le déclencheur la complétait : un compte non
+administrateur ne peut changer que sa **langue** et son indicateur
+`must_change_password`. Tout le reste — rôle, activation, `perm_*`, usine —
+est réservé aux administrateurs, y compris sur son propre profil.
+
+C'est le même partage que pour les rapports enregistrés :
+
+| | Question | Où |
+|---|---|---|
+| `USING` | quelle **ligne** on peut toucher | la route, `requireCanOn` |
+| `WITH CHECK` | quels **champs** ont le droit de changer | le service |
+
+Deux garde-fous s'y ajoutent, et ils ont la même raison d'être : un
+administrateur ne peut **ni changer son propre rôle** (déjà porté par
+`canChangeRole`, parce qu'un admin unique qui se rétrograde verrouille
+l'administration) **ni se désactiver lui-même**. Le second est un resserrement
+assumé — le déclencheur ne l'interdit pas — mais la porte se ferme de
+l'intérieur exactement de la même façon.
+
+**La fonction `admin_remove_user`** (plpgsql, migration 2026-07-24) :
+supprimer si possible, désactiver si le compte est référencé ailleurs. Cinq
+clés étrangères pointent vers `user_profiles` **sans clause `ON DELETE`** —
+`tickets.created_by`, `tickets.assigned_to`, `ticket_history.changed_by`,
+`ticket_photos.uploaded_by`, `meetings.created_by`. Quiconque a créé une
+occurrence, écrit une ligne d'historique ou déposé une photo est donc
+indéracinable, et c'est voulu : l'effacer emporterait la trace de ce qu'il a
+fait. Seul `saved_reports.owner_id` est en `ON DELETE SET NULL`.
+
+La tentative se fait dans un **point de reprise** : une violation de contrainte
+avorte la transaction en cours chez PostgreSQL, et sans lui la désactivation de
+repli échouerait à son tour. Le code `23503` est celui de PostgreSQL ;
+SQL Server lève `547`, et c'est dans le dépôt — à un seul endroit — qu'il
+faudra regarder.
+
+Une différence qu'il faut dire : la fonction d'origine supprime la ligne de
+`auth.users`, qui cascade vers le profil. Ici seul le **profil** est
+supprimé. Le compte d'authentification survit donc, mais il ne mène plus nulle
+part — `requireAuth` refuse une session sans profil.
+
+#### Ce qui reste dehors, et pourquoi
+
+L'**invitation** d'un compte (fonction edge `invite-user`), la
+**réinitialisation de mot de passe** et le **dépôt d'avatar**. Les deux
+premières appartiennent à l'authentification, dont le sort n'est pas tranché —
+comptes locaux ou Entra ID, la question 6 est toujours ouverte avec le TI ; la
+troisième attend la destination du stockage, comme les photos. Les porter
+maintenant reviendrait à écrire du code dont on sait qu'il est à jeter.
+
+D'ailleurs `user_profiles.id` est une clé étrangère vers `auth.users(id)` :
+on ne peut pas créer un profil sans compte d'authentification. La frontière
+n'est pas une préférence de dessin, elle est dans le schéma.
+
+#### Un écart assumé sur ce qui est rendu
+
+La RLS laisse tout compte connecté lire la table entière, courriels compris. La
+règle d'autorisation ne change pas — la lecture reste ouverte, l'application a
+besoin des **noms** partout pour afficher qui a créé quoi — mais la **largeur**
+de ce qui est rendu se resserre : un compte ordinaire ne reçoit ni les
+courriels ni les surcharges de permission des autres. Son propre profil lui est
+rendu en entier ; on ne cache pas à quelqu'un ce que l'application sait de lui.
+
+### Reste de l'administration
+```
+POST   /users             (invitation — attend l'authentification)
+POST   /users/:id/avatar  (attend le stockage)
+GET    /admin/stats
 POST   /import            (Excel — déjà partiellement dans server/)
 ```
 

@@ -85,6 +85,7 @@ async function main() {
   const appelRapport = (chemin, opts = {}) => appel(chemin, { ...opts, racine: RACINE + '/reports' })
   const appelTableau = (chemin, opts = {}) => appel(chemin, { ...opts, racine: RACINE + '/dashboard' })
   const appelJeu = (chemin, opts = {}) => appel(chemin, { ...opts, racine: RACINE + '/reports/dataset' })
+  const appelCompte = (chemin, opts = {}) => appel(chemin, { ...opts, racine: RACINE + '/users' })
 
   try {
     console.log('1. Authentification')
@@ -389,6 +390,42 @@ async function main() {
       const r = await appel(chemin, { role: 'admin', racine: RACINE + '/' + cle })
       verifier(`GET /api/${cle}${chemin} : 404`, r.status === 404, 'recu ' + r.status)
     }
+
+    console.log('\n14. Comptes utilisateurs')
+    //
+    // AUCUNE ecriture. Les trois modifications envoyees sont refusees avant
+    // d atteindre la base : deux par la route, une par le service — un viewer
+    // qui tente de se nommer admin sur SON PROPRE profil, ce que la regle
+    // USING autorise et que la regle WITH CHECK refuse.
+    const vueViewer = await appelCompte('/', { role: 'viewer' })
+    verifier('un viewer lit la liste des comptes : 200', vueViewer.status === 200,
+      `${vueViewer.data?.total} comptes`)
+
+    const autresPourViewer = (vueViewer.data?.users || []).filter(u => u.id !== comptes.viewer)
+    verifier('un viewer ne voit NI courriel NI permissions des autres',
+      autresPourViewer.length > 0 && autresPourViewer.every(u => !('email' in u) && !('perm_admin' in u)),
+      Object.keys(autresPourViewer[0] || {}).join(', '))
+    const sienne = (vueViewer.data?.users || []).find(u => u.id === comptes.viewer)
+    verifier('mais il voit SON propre profil en entier', !!sienne && 'email' in sienne)
+
+    const vueAdmin = await appelCompte('/', { role: 'admin' })
+    verifier('un admin voit tout', (vueAdmin.data?.users || []).every(u => 'email' in u))
+
+    verifier('compte inconnu : 404',
+      (await appelCompte('/' + UUID_RIEN, { role: 'admin' })).status === 404)
+
+    verifier('un viewer ne modifie pas le profil d un autre : 403',
+      (await appelCompte('/' + comptes.admin, { role: 'viewer', methode: 'PATCH', corps: {} })).status === 403)
+    verifier('un viewer ne supprime aucun compte : 403',
+      (await appelCompte('/' + comptes.cpm, { role: 'viewer', methode: 'DELETE' })).status === 403)
+
+    // USING passe (c est sa ligne), WITH CHECK refuse (ce n est pas son champ).
+    verifier('un viewer ne se nomme pas administrateur sur SON profil : 403',
+      (await appelCompte('/' + comptes.viewer,
+        { role: 'viewer', methode: 'PATCH', corps: { role: 'admin' } })).status === 403)
+
+    verifier('un admin ne se supprime pas lui-meme : 403',
+      (await appelCompte('/' + comptes.admin, { role: 'admin', methode: 'DELETE' })).status === 403)
 
     console.log(`\n${echecs === 0 ? 'TOUT PASSE' : echecs + ' ECHEC(S)'}`)
   } finally {
