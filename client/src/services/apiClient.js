@@ -8,6 +8,11 @@
 import { createHttpClient, parseAreas, areaUsesApi } from './http'
 import { supabase } from './supabase'
 
+// Vide = MÊME ORIGINE. C'est ce que fait le conteneur : nginx relaie /api à
+// côté de la SPA, et le bundle appelle des chemins relatifs — qui survivent à
+// un changement de machine, de nom de domaine et de port. Une adresse écrite
+// ici serait figée dans le bundle, et c'est précisément ce qui rend l'URL
+// Railway actuelle dangereuse.
 const BASE = import.meta.env.VITE_API_URL || ''
 const AREAS = parseAreas(import.meta.env.VITE_API_AREAS)
 
@@ -31,16 +36,19 @@ export const api = createHttpClient({ baseUrl: BASE, getToken: jetonDeSession })
 /**
  * Cet écran passe-t-il par la couche API ?
  *
- * Deux conditions, et la seconde n'est pas une précaution de trop :
- * `VITE_API_URL` est DÉJÀ renseignée en production — elle pointe vers un
- * déploiement Railway qui échoue à chaque commit. Le drapeau est donc
- * `VITE_API_AREAS`, un opt-in explicite, et l'adresse ne fait que le rendre
- * utilisable.
+ * `VITE_API_AREAS` SEUL décide, et surtout pas « `VITE_API_URL` est
+ * renseignée » : cette variable l'est déjà en production, vers un déploiement
+ * Railway qui échoue à chaque commit. S'en servir comme drapeau basculerait la
+ * production vers un serveur mort.
+ *
+ * Et une adresse vide est une configuration LÉGITIME — c'est même la bonne :
+ * derrière nginx, l'API est à la même origine que la SPA. Exiger une adresse
+ * non vide interdirait donc le déploiement qu'on vise.
  *
  * Absent ou vide : tout reste sur Supabase, et rien ne change pour personne.
  */
 export function usesApi(zone) {
-  return Boolean(BASE) && areaUsesApi(AREAS, zone)
+  return areaUsesApi(AREAS, zone)
 }
 
 /** Pour l'affichage d'un diagnostic, et pour les tests manuels. */

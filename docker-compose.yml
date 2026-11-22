@@ -3,12 +3,24 @@
 #   docker compose -p ai_checkmate up --build -d
 # Only nginx is published, on 15105 (the range IT gave this app is 15105-15109).
 #
-# Only the web container runs. The browser talks straight to Supabase
-# (database, auth, storage, edge functions), which stays hosted by Supabase.
-# The Express server in server/ is not called by the frontend, so it is not
-# part of the stack.
+# TWO services, and only one of them starts by default.
 #
-# The server needs no .env: the defaults below are the public values the
+#   web  nginx serving the Vite build. Always on. It also proxies /api to the
+#        api service — lazily, so it starts fine when that service is absent
+#        (see client/nginx.conf).
+#   api  the Express API layer. Behind the `api` profile, so the command above
+#        is unchanged and keeps working with NO .env at all. Turning it on is
+#        deliberate:
+#            docker compose -p ai_checkmate --profile api up --build -d
+#        and it then REQUIRES DATABASE_URL and JWT_SECRET in .env.
+#
+# That mirrors the front: `VITE_API_AREAS` decides which screens call the API,
+# and it is empty by default. Nothing switches by accident, on either side.
+#
+# The browser still talks to Supabase for everything not switched (database,
+# auth, storage, edge functions), which stays hosted by Supabase.
+#
+# The web service needs no .env: the defaults below are the public values the
 # frontend already ships (same as client/.env.local; the anon key is meant to
 # be public, access is enforced by RLS). A .env next to this file overrides
 # them (template: .env.example).
@@ -21,6 +33,41 @@ services:
       args:
         VITE_SUPABASE_URL: ${VITE_SUPABASE_URL:-https://kbunsdmpesivntujvuzi.supabase.co}
         VITE_SUPABASE_ANON_KEY: ${VITE_SUPABASE_ANON_KEY:-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtidW5zZG1wZXNpdm50dWp2dXppIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODAwNzQ2ODUsImV4cCI6MjA5NTY1MDY4NX0.c4AZ8y5pMnNn0lH98EzEO9J9mMykPmDY7fiR-Tk7Tt8}
+        # Empty = SAME ORIGIN. nginx proxies /api in this same container, so
+        # the bundle calls relative paths and survives any host or port change.
+        # Do NOT put the Railway url here.
+        VITE_API_URL: ${VITE_API_URL-}
+        # Which screens go through the API layer. Empty = none, everything
+        # stays on Supabase. See docs/migration-azure/05-bascule-du-front.md.
+        VITE_API_AREAS: ${VITE_API_AREAS-}
     restart: unless-stopped
     ports:
       - "${WEB_PORT:-15105}:80"
+
+  api:
+    profiles: ["api"]
+    build:
+      context: ./server
+    restart: unless-stopped
+    # No `ports`: nginx reaches it over the compose network. Nothing new is
+    # published on the VM.
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      # Required. `:?` makes compose refuse to start with a clear message
+      # rather than booting an API that cannot reach anything.
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required to run the api profile (see .env.example)}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required to run the api profile — it must match the one the tokens are signed with}
+      # requireAuth reads the profile through supabase-js for now; it goes away
+      # with the authentication slice.
+      SUPABASE_URL: ${SUPABASE_URL:-https://kbunsdmpesivntujvuzi.supabase.co}
+      SUPABASE_SERVICE_KEY: ${SUPABASE_SERVICE_KEY:?SUPABASE_SERVICE_KEY is required to run the api profile}
+      # Same origin behind nginx, so no cross-origin request to allow.
+      CORS_ORIGIN: ${CORS_ORIGIN:-}
+      # Inside the container, always this path; the host side is the mount.
+      PHOTO_STORAGE_ROOT: /data/photos
+    volumes:
+      # The per-environment folder of the internal file share, mounted on the
+      # VM (…/checkmate/dev, /qa or /prod). Defaults to a local folder so the
+      # stack also runs on a workstation.
+      - ${PHOTO_STORAGE_PATH:-./.photos}:/data/photos

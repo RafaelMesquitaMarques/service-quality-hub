@@ -1,0 +1,12 @@
+# `.env` est suivi par git et contient SUPABASE_SERVICE_KEY et JWT_SECRET.
+# Il ne doit jamais entrer dans une image : la configuration passe par
+# l'environnement du conteneur.
+.env
+.env.*
+
+node_modules
+npm-debug.log
+
+# Les scripts de vérification parlent à la base de production : ils se lancent
+# depuis un poste, jamais depuis l'image.
+scripts

@@ -14,23 +14,68 @@ n'existeront plus.
 La bascule du front est donc le pont obligé entre la couche API, qui existe, et
 le changement de moteur, qui ne peut pas avoir lieu avant.
 
-## Ce qui bloque, et qui ne se code pas
+## Où tourne le serveur — réglé le 2026-11-22
 
-**Où tourne le serveur Express ?** Aujourd'hui, nulle part d'utilisable :
+Il manquait un endroit d'où servir la couche API. Railway échoue à chaque
+commit depuis des mois, et le conteneur ne publiait que nginx avec le build
+Vite.
 
-- `client/.env.local` renseigne déjà `VITE_API_URL`, vers un déploiement
-  Railway qui **échoue à chaque commit** depuis des mois ;
-- le conteneur de l'application ne publie que nginx servant le build Vite ;
-  le serveur Express n'est pas dans la pile ;
-- le VM applicatif, lui, joint la base et le partage de fichiers.
+La réponse est dans la pile elle-même : un service `api` à côté de `web`,
+et **nginx qui relaie `/api`**. Rien de nouveau n'est publié sur le VM — le
+port 15105 reste le seul, et les quatre autres que le TI a donnés restent
+libres. La couche API n'est joignable que depuis nginx, pas depuis le réseau.
 
-C'est une décision d'infrastructure, pas de code. Tant qu'elle n'est pas prise,
-la bascule reste en position « éteinte » — ce qui est exactement ce que fait le
-drapeau ci-dessous.
+Deux conséquences qui comptent :
+
+- **Même origine.** Le bundle appelle `/api/…` en relatif. Aucune adresse
+  n'est figée dedans, donc rien à reconstruire quand la machine, le domaine ou
+  le port changent — et pas de requête inter-origine à autoriser.
+- **Rien ne démarre par accident.** Le service `api` est derrière un *profil*
+  compose : `docker compose -p ai_checkmate up --build -d`, la commande du
+  pipeline, est inchangée et continue de tourner **sans aucun `.env`**.
+  L'allumer est un geste délibéré :
+
+      docker compose -p ai_checkmate --profile api up --build -d
+
+  et il exige alors `DATABASE_URL`, `JWT_SECRET` et
+  `SUPABASE_SERVICE_KEY`. Sans eux, compose refuse de démarrer avec un
+  message, plutôt que de lever une API qui ne joint rien.
+
+C'est la même discipline des deux côtés : `VITE_API_AREAS` pour les écrans,
+le profil `api` pour le serveur. Les deux sont éteints par défaut.
+
+### Le détail nginx qui n'est pas un détail
+
+L'amont passe par une **variable** :
+
+```nginx
+resolver 127.0.0.11 valid=10s;      # DNS interne de Docker
+set $api_upstream http://api:3001;
+proxy_pass $api_upstream$request_uri;
+```
+
+Écrit en dur, `proxy_pass http://api:3001` fait résoudre le nom **au
+démarrage** : nginx refuserait de démarrer quand le service `api` est absent,
+ce qui est le cas par défaut. Avec une variable, la résolution a lieu à la
+requête — nginx démarre toujours, et `/api` répond 502 tant que l'API est
+éteinte. En contrepartie, `proxy_pass` ne transmet plus l'URI tout seul,
+d'où `$request_uri`.
+
+Deux réglages s'y ajoutent, et chacun répare une panne qu'on aurait mis du
+temps à comprendre : `client_max_body_size 50m` — nginx plafonne à 1 Mo et
+répond 413 **sans que l'application voie passer la requête**, donc sans rien
+dans ses journaux — et `proxy_read_timeout 120s`, parce que le jeu de données
+complet fait plusieurs Mo.
+
+### Le partage de photos
+
+Le service `api` voit toujours le stockage en `/data/photos` ;
+`PHOTO_STORAGE_PATH` dit ce qu'on y monte depuis l'hôte — le sous-dossier
+d'environnement du partage de fichiers, monté sur le VM.
 
 ## Le drapeau : `VITE_API_AREAS`
 
-Opt-in **explicite**, écran par écran :
+Opt-in **explicite**, écran par écran, et c'est **lui seul** qui décide :
 
 ```
 VITE_API_AREAS=registries          # un seul écran
@@ -43,8 +88,9 @@ Et surtout **pas** « `VITE_API_URL` est définie » : cette variable est déjà
 renseignée en production, vers le Railway mort. S'en servir comme drapeau
 basculerait la production vers un serveur qui ne répond pas.
 
-Les deux conditions sont exigées : la zone doit être nommée **et** l'adresse
-doit exister. Sans quoi l'écran reste sur Supabase, comme aujourd'hui.
+`VITE_API_URL` doit d'ailleurs rester **vide** dans le conteneur : vide veut
+dire *même origine*, et c'est la bonne configuration. Une adresse y serait
+figée dans le bundle à la construction.
 
 ## La plomberie
 

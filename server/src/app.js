@@ -30,8 +30,17 @@ app.use(helmet())
 app.use(cors({ origin: process.env.CORS_ORIGIN || '*', credentials: false }))
 app.use(express.json({ limit: '10mb' }))
 
-// Health check
-app.get('/health', (req, res) => res.json({ status: 'ok', env: process.env.NODE_ENV }))
+// Health check. Deux adresses pour une seule sonde : /health pour le
+// HEALTHCHECK du conteneur, qui interroge le processus de l interieur, et
+// /api/health pour qu on puisse verifier la meme chose DEPUIS DEHORS, au
+// travers du relais nginx. Sans la seconde, la seule facon de savoir si la
+// couche API repond serait d appeler une route protegee et de lire un 401.
+// Ni l une ni l autre ne touche la base : elles disent que le processus
+// repond, pas que tout va bien — redemarrer l application parce que la base
+// est lente n aiderait personne.
+const sante = (req, res) => res.json({ status: 'ok', env: process.env.NODE_ENV })
+app.get('/health', sante)
+app.get('/api/health', sante)
 
 // Routes
 app.use('/api/auth',           authRoutes)

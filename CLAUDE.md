@@ -46,6 +46,11 @@ DATABASE_URL="postgresql://..." npm run verify:routes
 # Production container (Vite build served by nginx) on http://localhost:8080
 # needs a root .env (template: .env.example; gitignored)
 docker compose up --build -d
+
+# Same stack PLUS the Express API layer, which nginx proxies at /api. Behind a
+# compose profile, so the line above is unchanged and still needs no .env at
+# all. This one REQUIRES DATABASE_URL, JWT_SECRET and SUPABASE_SERVICE_KEY.
+docker compose --profile api up --build -d
 ```
 
 No linting is configured; `test:reports`, `test:dashboard` and `test:api` are the automated test suites (Node ≥ 22, no dependency).
@@ -306,5 +311,23 @@ itself is never written in this repository, which is public.
 - Frontend: Vercel (auto-deploy from `main`) — `client/vercel.json` configures SPA routing
 - Backend: Railway
 - Database + Storage + Auth: Supabase (project `kbunsdmpesivntujvuzi`)
-- Container: `docker-compose.yml` (project `ai_checkmate`) runs a single `web` service built from `client/Dockerfile` (Vite build → nginx; `client/nginx.conf` does the SPA fallback and caching that `vercel.json` does on Vercel), published on 15105. IT gave this app the ports 15105–15109 on the Azure VMs; publish nothing else. `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` are **build args** whose compose defaults are the public values of `client/.env.local` (update both together if the keys change), so the servers need no `.env`; a root `.env` overrides them and `WEB_PORT` (template: `.env.example`). Supabase stays hosted; the Express server is not in the stack. `client/package-lock.json` must stay committed (`npm ci`).
+- Container: `docker-compose.yml` (project `ai_checkmate`) runs a `web` service built from `client/Dockerfile` (Vite build → nginx; `client/nginx.conf` does the SPA fallback and caching that `vercel.json` does on Vercel), published on 15105. IT gave this app the ports 15105–15109 on the Azure VMs; publish nothing else. `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` are **build args** whose compose defaults are the public values of `client/.env.local` (update both together if the keys change), so the servers need no `.env`; a root `.env` overrides them and `WEB_PORT` (template: `.env.example`). Supabase stays hosted. `client/package-lock.json` must stay committed (`npm ci`).
+
+  Since 2026-11-22 the stack also has an **`api`** service (`server/Dockerfile`)
+  carrying the API layer, which nginx proxies at `/api`. It publishes **no**
+  port — only nginx is reachable, so the app still uses one of the five ports
+  IT allocated. It sits behind the compose **profile `api`**, off by default,
+  so the pipeline's `docker compose -p ai_checkmate up --build -d` is
+  unchanged and keeps working with no `.env`; turning it on needs
+  `--profile api` plus `DATABASE_URL`, `JWT_SECRET` and
+  `SUPABASE_SERVICE_KEY`, and `PHOTO_STORAGE_PATH` for the photo share
+  (the container always sees it at `/data/photos`).
+
+  **The nginx upstream goes through a variable on purpose** — `set
+  $api_upstream` + `proxy_pass $api_upstream$request_uri`. A hard-coded name
+  is resolved at startup, so nginx would refuse to start whenever the `api`
+  container is absent, which is the default. With a variable it resolves per
+  request: nginx always starts and `/api` answers 502 while the API is off.
+  Also `client_max_body_size 50m` — nginx caps at 1 MB and answers 413
+  **without the application ever seeing the request**.
 - Azure DevOps repo `AI_CheckMate` = git remote `azure`. A push to its `dev` or `qa` branch **is a deployment** (DEV / QA servers): ask the user before each one. Its history starts with a template README commit unrelated to ours, so the Azure line is the local branch `azure-dev`: to sync, merge `main` into `azure-dev`, then `git push azure azure-dev:dev`. Never push `azure-dev` to `origin` (public GitHub).
