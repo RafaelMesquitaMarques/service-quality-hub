@@ -83,6 +83,7 @@ async function main() {
   const appelRegistre = (cle, chemin, opts = {}) => appel(chemin, { ...opts, racine: RACINE + '/' + cle })
   const appelRevenu = (chemin, opts = {}) => appel(chemin, { ...opts, racine: RACINE + '/revenue' })
   const appelRapport = (chemin, opts = {}) => appel(chemin, { ...opts, racine: RACINE + '/reports' })
+  const appelTableau = (chemin, opts = {}) => appel(chemin, { ...opts, racine: RACINE + '/dashboard' })
 
   try {
     console.log('1. Authentification')
@@ -318,6 +319,40 @@ async function main() {
         (await appelRapport('/' + priveAutrui.id, { role: 'viewer', methode: 'PATCH', corps: {} })).status === 403)
     } else {
       console.log('  (aucun rapport prive — refus de modification saute)')
+    }
+
+    console.log('\n11. Tableau de bord')
+    //
+    // Lecture seule de bout en bout : cet endpoint n ecrit rien, par
+    // construction.
+    const anneeTableau = await db('tickets_with_cost')
+      .whereNotNull('fiscal_year')
+      .groupBy('fiscal_year').select('fiscal_year')
+      .count({ n: '*' }).orderBy('n', 'desc').first()
+
+    if (!anneeTableau) {
+      console.log('  (aucune occurrence datee — bloc saute)')
+    } else {
+      const FY = Number(anneeTableau.fiscal_year)
+      const t0 = Date.now()
+      const rep = await appelTableau('/?fiscal_year=' + FY, { role: 'viewer' })
+      const ms = Date.now() - t0
+      verifier('un viewer charge une annee : 200', rep.status === 200,
+        `FY${FY} : ${rep.data?.counts?.occurrences} occurrences, ${rep.data?.counts?.lines} lignes, ${ms} ms`)
+      verifier('les comptes annonces correspondent aux listes rendues',
+        rep.data?.counts?.occurrences === rep.data?.occurrences?.length &&
+        rep.data?.counts?.lines === rep.data?.lines?.length)
+      verifier('le compte des occurrences correspond a la base',
+        rep.data?.counts?.occurrences === Number(anneeTableau.n),
+        `${rep.data?.counts?.occurrences} / ${anneeTableau.n}`)
+      verifier('l annee est rendue en nombre', rep.data?.fiscalYear === FY)
+
+      verifier('sans annee : 400',
+        (await appelTableau('/', { role: 'viewer' })).status === 400)
+      verifier('annee invalide : 400',
+        (await appelTableau('/?fiscal_year=bidon', { role: 'viewer' })).status === 400)
+      verifier('une annee sans donnees rend des listes vides : 200',
+        (await appelTableau('/?fiscal_year=2001', { role: 'viewer' })).status === 200)
     }
 
     console.log(`\n${echecs === 0 ? 'TOUT PASSE' : echecs + ' ECHEC(S)'}`)

@@ -38,6 +38,7 @@ const { revenueRepository } = require('../src/revenue/repository')
 const revenueService = require('../src/revenue/service')
 const { reportRepository } = require('../src/reports/repository')
 const reportService = require('../src/reports/service')
+const { dashboardRepository } = require('../src/dashboard/repository')
 
 function connectionString() {
   if (process.env.DATABASE_URL) return process.env.DATABASE_URL
@@ -671,6 +672,71 @@ async function main() {
 
       verifier('aucun rapport sonde n a survecu au rollback',
         Number((await db('saved_reports').where({ name: SONDE }).count({ n: '*' }).first()).n) === 0)
+    }
+
+    // ── 13. Tableau de bord : la jointure rend-elle ce que la boucle rend ? ─
+    //
+    // Bloc entierement EN LECTURE : aucune transaction, aucune ecriture, donc
+    // rien a annuler. La question posee est la seule qui compte pour cette
+    // tranche — remplacer une dizaine d alleres-retours pagines par deux
+    // requetes ne vaut que si le resultat est IDENTIQUE.
+    console.log('\n13. Tableau de bord : la jointure contre la boucle du client')
+    const anneePleine = await db('tickets_with_cost')
+      .whereNotNull('fiscal_year')
+      .groupBy('fiscal_year').select('fiscal_year')
+      .count({ n: '*' }).orderBy('n', 'desc').first()
+
+    if (!anneePleine) {
+      console.log('  (aucune occurrence datee — bloc saute)')
+    } else {
+      const FY = Number(anneePleine.fiscal_year)
+      const attendu = Number(anneePleine.n)
+      console.log(`   annee temoin : FY${FY}, ${attendu} occurrences`)
+
+      const repo = dashboardRepository(db)
+      const occurrences = await repo.findOccurrences(FY)
+      verifier('toutes les occurrences de l annee reviennent, sans pagination',
+        occurrences.length === attendu, `${occurrences.length} / ${attendu}`)
+      verifier('le plafond de 1000 lignes de PostgREST ne s applique pas ici',
+        occurrences.length > 1000 || attendu <= 1000,
+        attendu > 1000 ? `${occurrences.length} > 1000` : `l annee n en a que ${attendu}`)
+
+      verifier('la vue porte bien le cout calcule',
+        occurrences.length === 0 || 'cost_approx' in occurrences[0],
+        Object.keys(occurrences[0] || {}).length + ' colonnes')
+
+      const dates = occurrences.map(o => String(o.issue_reception_date || ''))
+      verifier('le tri est celui du client : date de reception decroissante',
+        dates.every((d, i) => i === 0 || dates[i - 1] >= d))
+
+      // LA comparaison : les memes lignes que la boucle par lots de 150.
+      const lignes = await repo.findLines(FY)
+      const ids = occurrences.map(o => o.id)
+      const parLots = []
+      for (let i = 0; i < ids.length; i += 150) {
+        parLots.push(...await db('occurrence_lines').whereIn('occurrence_id', ids.slice(i, i + 150)).pluck('id'))
+      }
+      const ensembleJointure = new Set(lignes.map(l => l.id))
+      const ensembleLots = new Set(parLots)
+      verifier('la jointure rend EXACTEMENT les lignes de la boucle par lots',
+        ensembleJointure.size === ensembleLots.size &&
+        [...ensembleLots].every(id => ensembleJointure.has(id)),
+        `jointure ${ensembleJointure.size}, boucle ${ensembleLots.size}`)
+      console.log(`   ${lignes.length} lignes, en 2 requetes au lieu de ${Math.ceil(ids.length / 150) + Math.ceil(attendu / 1000)}`)
+
+      const idsOccurrences = new Set(ids)
+      verifier('aucune ligne orpheline : chacune appartient a une occurrence rendue',
+        lignes.every(l => idsOccurrences.has(l.occurrence_id)))
+
+      verifier('les colonnes des lignes sont celles dont metrics.js a besoin',
+        lignes.length === 0 || ['id', 'occurrence_id', 'sort_order', 'quality_issue', 'cost_approx',
+          'supplier_credit', 'department', 'plant', 'categories']
+          .every(c => c in lignes[0]),
+        Object.keys(lignes[0] || {}).join(', '))
+
+      const parOccurrence = lignes.filter(l => l.occurrence_id === lignes[0]?.occurrence_id)
+      verifier('les lignes d une occurrence arrivent dans l ordre d affichage',
+        parOccurrence.every((l, i) => i === 0 || Number(parOccurrence[i - 1].sort_order) <= Number(l.sort_order)))
     }
 
     console.log(`\n${echecs === 0 ? 'TOUT PASSE' : echecs + ' ECHEC(S)'}`)

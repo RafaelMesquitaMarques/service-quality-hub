@@ -186,6 +186,20 @@ logic with no database dependency (`npm run test:api`):
   back as an empty **object**, so the CHECK never sees an array and the config
   is silently replaced by `{}`.
 
+- `server/src/dashboard/` — `GET /api/dashboard?fiscal_year=N` returns an
+  entire fiscal year's occurrences **and** their lines in one request, where
+  the browser pages occurrences by 1000 and then re-fetches lines in batches of
+  150 ids — twelve round trips for FY2025, two here. **It computes nothing**:
+  every number still comes from `client/src/pages/Dashboard/metrics.js`
+  (`npm run test:dashboard`), and the dashboard **scope** stays there too, so
+  the route returns the lines of *all* the year's occurrences — `buildUnits`
+  already skips out-of-scope ones. No default fiscal year either: the "December
+  opens the next year" rule lives client-side. Verified read-only against the
+  real database: the join returns exactly the same 1360 lines as the client's
+  batched loop, and 1428 occurrences where PostgREST caps at 1000.
+- `server/src/fiscal.js` — one definition of what counts as a plausible
+  fiscal year, shared by the dashboard and the revenue grid.
+
 Design notes and the endpoint inventory live in `docs/migration-azure/`.
 Target engine is **SQL Server** (see `docs/migration-azure/`). Its collation is
 case-insensitive but **codepage 1252, not UTF-8** — so every text column must be

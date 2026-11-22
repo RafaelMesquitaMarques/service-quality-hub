@@ -19,6 +19,7 @@ const meetingApiRoutes = require('./routes/meetings-api')
 const { monterRegistres } = require('./routes/registries')
 const revenueRoutes = require('./routes/revenue')
 const reportRoutes = require('./routes/reports')
+const dashboardRoutes = require('./routes/dashboard')
 
 const app = express()
 
@@ -45,6 +46,7 @@ app.use('/api/meetings',       meetingApiRoutes)
 monterRegistres(app)
 app.use('/api/revenue',        revenueRoutes)
 app.use('/api/reports',        reportRoutes)
+app.use('/api/dashboard',      dashboardRoutes)
 
 // Global error handler
 app.use((err, req, res, next) => {

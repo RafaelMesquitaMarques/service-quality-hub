@@ -18,10 +18,11 @@ Il complète [02-modele-autorisation.md](02-modele-autorisation.md), qui dit
 | Revenus | **fait** (2026-11-22) |
 | Rapports enregistrés | **fait** (2026-11-22) |
 | Utilisateurs | à faire |
-| Tableau de bord (`/dashboard`) | à faire |
+| Tableau de bord (`/dashboard`) | **fait** (2026-11-22) |
+| Jeu de données des rapports (`/reports/dataset`) | à faire |
 | Photos | en attente — la destination du stockage conditionne le dessin |
 
-300 tests sans base (`npm run test:api`), plus deux scripts qui vérifient
+310 tests sans base (`npm run test:api`), plus deux scripts qui vérifient
 contre la vraie base sans rien y changer : `npm run verify:repository`
 (tout ce qui écrit se passe dans une transaction annulée) et
 `npm run verify:routes` (aucune écriture — les requêtes de modification
@@ -203,9 +204,65 @@ contrainte ne voit donc jamais un tableau : elle passe, et la configuration est
 silencieusement remplacée par `{}`. Constaté contre la vraie base le
 2026-11-22. Le refus côté service est la seule barrière réelle.
 
-### Reste à faire : tableau de bord et jeu de données
+### Tableau de bord — **FAIT le 2026-11-22**
+
 ```
-GET    /dashboard?fiscal_year=  occurrences + lignes du périmètre, en une fois
+GET  /api/dashboard?fiscal_year=2026   les occurrences de l'année et leurs lignes
+```
+
+Une adresse, deux requêtes SQL. Le navigateur en fait aujourd'hui une par page
+de 1000 occurrences, puis une par lot de 150 identifiants pour les lignes,
+chaque lot repaginé — **douze allers-retours** pour FY2025, mesuré le
+2026-11-22.
+
+**Cette route ne calcule rien, et c'est le point.** Tous les chiffres restent
+ceux de `client/src/pages/Dashboard/metrics.js`, module pur couvert par
+`npm run test:dashboard` : événement = ligne, coût = somme des lignes dès
+qu'une est chiffrée, département et usine dérivés de la ligne avec repli sur
+l'en-tête, périmètre limité aux statuts « réunion qualité » et « complété ».
+Ces règles ont été établies pour que les chiffres de l'application se comparent
+à l'historique Excel importé, et elles ont coûté un audit de 34 contrôles sur
+données réelles. Les réécrire côté serveur créerait une seconde définition —
+et deux définitions d'une même règle finissent par diverger, silencieusement,
+puisque les deux produisent des nombres plausibles.
+
+Même raison pour le **périmètre** : la route rend les lignes de TOUTES les
+occurrences de l'année, pas seulement celles du périmètre. `buildUnits` saute
+déjà les occurrences hors périmètre, donc il ne regarde jamais les lignes en
+trop — et le serveur n'a pas à savoir ce qu'est le périmètre.
+
+Et l'année n'a **pas de valeur par défaut** : `CURRENT_FISCAL_YEAR` se calcule
+à partir de la date du jour, et la règle de Foliot (décembre ouvre l'exercice
+suivant) vit côté client, qui la teste. En deviner une ici en poserait une
+seconde définition de plus.
+
+#### Ce que la jointure gagne, mesuré
+
+Vérifié contre la vraie base le 2026-11-22, en lecture seule, sur FY2025 —
+l'année la plus chargée :
+
+| | |
+|---|---|
+| Occurrences rendues | **1428**, en une requête |
+| Lignes rendues | **1360**, en une requête |
+| Allers-retours économisés | 2 au lieu de 12 |
+| Réponse HTTP complète | 779 ms |
+
+Les **1428** comptent : PostgREST plafonne à 1000 lignes par requête, d'où la
+boucle `.range()` côté client. Côté serveur, ce plafond n'existe pas.
+
+Et surtout, la jointure rend **exactement** les mêmes 1360 lignes que la boucle
+par lots de 150 du client — c'est la seule chose qui rendait le remplacement
+acceptable, et elle est vérifiée ensemble à ensemble, pas de tête.
+
+La pagination côté client avait d'ailleurs un défaut que la jointure n'a pas :
+une insertion pendant la lecture décale les pages, si bien qu'une ligne peut
+revenir deux fois, ou manquer. Le chargement du module Rapports s'en protège
+(dédoublonnage et comparaison au nombre attendu) ; celui du tableau de bord,
+non.
+
+### Reste à faire : le jeu de données des rapports
+```
 GET    /reports/dataset         le jeu de données complet
 ```
 

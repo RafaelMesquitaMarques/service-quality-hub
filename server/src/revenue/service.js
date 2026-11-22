@@ -19,12 +19,10 @@
 // doit pas apparaître sur la courbe du SC %.
 
 const { ValidationError, ConflictError } = require('../errors')
-
-// Bornes de bon sens sur l'année fiscale. Pas une règle métier : juste de quoi
-// refuser une faute de frappe (an 202, an 20260) avant qu'elle n'écrase une
-// année réelle. L'année courante se calcule, elle ne se code jamais en dur.
-const ANNEE_MIN = 2000
-const ANNEE_MAX = 2100
+// L'année fiscale est une notion partagée : sa définition vit dans un seul
+// endroit, pour que le tableau de bord et les revenus refusent exactement les
+// mêmes valeurs.
+const { validerAnneeFiscale, ANNEE_MIN, ANNEE_MAX } = require('../fiscal')
 
 const MOIS_MIN = 1
 const MOIS_MAX = 12
@@ -39,14 +37,7 @@ function auCent(x) {
   return signe * Math.round(Math.abs(x) * 100) / 100
 }
 
-function validerAnnee(valeur) {
-  const n = Number(valeur)
-  if (!Number.isInteger(n) || n < ANNEE_MIN || n > ANNEE_MAX) {
-    throw new ValidationError(
-      `fiscal_year doit être un entier entre ${ANNEE_MIN} et ${ANNEE_MAX}`)
-  }
-  return n
-}
+const validerAnnee = validerAnneeFiscale
 
 /**
  * Normalise l'usine : espaces de bord retirés, vide ramené à NULL.
