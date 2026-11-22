@@ -612,8 +612,28 @@ async function main() {
       (await appelCompte('/' + comptes.viewer,
         { role: 'viewer', methode: 'PATCH', corps: { role: 'admin' } })).status === 403)
 
-    verifier('un admin ne se supprime pas lui-meme : 403',
-      (await appelCompte('/' + comptes.admin, { role: 'admin', methode: 'DELETE' })).status === 403)
+    const suicide = await appelCompte('/' + comptes.admin, { role: 'admin', methode: 'DELETE' })
+    verifier('un admin ne se supprime pas lui-meme : 403', suicide.status === 403)
+
+    // Les refus que l INTERFACE doit distinguer portent un CODE. Sans lui, le
+    // navigateur en serait reduit a chercher des morceaux de phrase francaise
+    // dans le message — ce qui casse le jour ou la phrase change, et ne se
+    // traduit pas.
+    verifier('et ce refus-la porte son code, pas seulement une phrase',
+      suicide.data?.code === 'cannot_delete_self', String(suicide.data?.code))
+
+    const sonRole = await appelCompte('/' + comptes.admin,
+      { role: 'admin', methode: 'PATCH', corps: { role: 'manager' } })
+    verifier('un admin ne change pas son PROPRE role : 403', sonRole.status === 403)
+    verifier('avec son code, lui aussi',
+      sonRole.data?.code === 'cannot_change_own_role', String(sonRole.data?.code))
+
+    // Et le code reste l exception : un refus ordinaire n en porte pas, sinon
+    // il ne voudrait plus rien dire d en avoir un.
+    const refusOrdinaire = await appelCompte('/' + comptes.cpm, { role: 'viewer', methode: 'DELETE' })
+    verifier('un refus ordinaire ne porte AUCUN code',
+      refusOrdinaire.status === 403 && refusOrdinaire.data?.code === undefined,
+      Object.keys(refusOrdinaire.data || {}).join(', '))
 
     console.log('\n15. Photos d occurrence')
     //

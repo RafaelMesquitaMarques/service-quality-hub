@@ -128,14 +128,14 @@ function assertChampsAutorises({ user, before, clean }) {
   if ('role' in clean && clean.role !== before.role && !canChangeRole(user, before.id)) {
     // `canChangeRole` refuse qu'un admin change son PROPRE rôle : un admin
     // unique qui se rétrograde verrouille l'administration pour tout le monde.
-    throw new ForbiddenError('changer son propre rôle', 'users')
+    throw new ForbiddenError('changer son propre rôle', 'users', 'cannot_change_own_role')
   }
 
   // Même raisonnement, même conséquence : se désactiver soi-même ferme la porte
   // de l'intérieur. Le déclencheur ne l'interdit pas ; c'est un resserrement
   // assumé, cohérent avec le garde-fou déjà porté sur le rôle.
   if ('active' in clean && clean.active === false && before.id === user.id) {
-    throw new ForbiddenError('se désactiver soi-même', 'users')
+    throw new ForbiddenError('se désactiver soi-même', 'users', 'cannot_deactivate_self')
   }
 }
 
@@ -192,7 +192,7 @@ async function deleteUser({ repo, id, user, now = () => new Date().toISOString()
   // Repris de la fonction : `cannot_delete_self`. Un admin qui s'efface laisse
   // peut-être l'application sans administrateur.
   if (user && user.id === id) {
-    throw new ForbiddenError('se supprimer soi-même', 'users')
+    throw new ForbiddenError('se supprimer soi-même', 'users', 'cannot_delete_self')
   }
 
   const resultat = await repo.tryDeleteProfile(id)

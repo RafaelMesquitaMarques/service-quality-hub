@@ -146,11 +146,24 @@ function canChangeRole(user, targetUserId) {
   return user.id !== targetUserId
 }
 
+/**
+ * Un refus d'autorisation.
+ *
+ * Le `code` est facultatif, et il n'est là que pour les refus que l'INTERFACE
+ * doit savoir distinguer — se supprimer soi-même, changer son propre rôle.
+ * Sans lui, le navigateur n'a que le message pour s'y retrouver, donc il
+ * cherche des morceaux de phrase française : ça marche jusqu'au jour où la
+ * phrase change, et ça ne se traduit pas.
+ *
+ * Les refus ordinaires n'en ont pas besoin : « vous n'avez pas le droit » se
+ * dit pareil pour toutes les actions.
+ */
 class ForbiddenError extends Error {
-  constructor(action, resource) {
+  constructor(action, resource, code = null) {
     super(`Action refusée : ${action} sur ${resource}`)
     this.name = 'ForbiddenError'
     this.status = 403
+    if (code) this.code = code
   }
 }
 

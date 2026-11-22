@@ -71,7 +71,12 @@ app.use((err, req, res, next) => {
   // ordinaire — et noierait les vraies pannes dedans. Seuls les 5xx la méritent.
   if (status >= 500) console.error(err)
   else console.warn(`${status} ${req.method} ${req.originalUrl} — ${err.message}`)
-  res.status(status).json({ error: err.message || 'Internal server error' })
+  // Le `code` n'accompagne que les refus que l'interface doit distinguer :
+  // sans lui, le navigateur en serait réduit à chercher des morceaux de
+  // phrase française dans le message.
+  const corps = { error: err.message || 'Internal server error' }
+  if (err.code && typeof err.code === 'string' && status < 500) corps.code = err.code
+  res.status(status).json(corps)
 })
 
 // N'écoute que lancé directement, pas quand on l'importe. Sans ce garde,

@@ -352,6 +352,70 @@ désormais par l'adaptateur des référentiels. Leur erreur reste **avalée**,
 comme avant : déplacer une lecture et changer son comportement en cas de panne
 dans le même commit cacherait une régression dans l'autre.
 
+## Septième : les comptes
+
+La dernière tranche qui ne dépendait de rien d'autre. Elle porte deux objets de
+base de données qui ne survivront pas au changement de moteur, et c'est ce qui
+la rend intéressante.
+
+### Un déclencheur, et une règle bien plus étroite qu'elle n'en a l'air
+
+`user_profiles_guard_privileges` dit que « chacun modifie son profil » — mais
+un compte **non administrateur** ne peut y changer que sa **langue**. Sans
+cette seconde règle, « chacun modifie son profil » voudrait dire « chacun se
+nomme administrateur ».
+
+C'est la même séparation que pour les rapports enregistrés : la question
+**USING** (quelle ligne on peut toucher) est posée par la route, la question
+**WITH CHECK** (quels champs ont le droit de changer) par le service, parce
+qu'elle dépend de la valeur demandée.
+
+### Supprimer, ou désactiver
+
+`admin_remove_user` supprime si possible et **désactive sinon** : cinq clés
+étrangères pointent vers `user_profiles` sans `ON DELETE`, donc quiconque a
+créé une occurrence est indéboulonnable. Les deux chemins rendent la même
+chose, `'deleted'` ou `'deactivated'` — ce n'est pas la même nouvelle pour la
+personne qui a cliqué, d'où le fait de la dire.
+
+### Un refus peut porter un code
+
+L'écran distingue trois refus à la suppression : se supprimer soi-même, ne pas
+être administrateur, compte introuvable. Côté Supabase, la fonction lève des
+messages porteurs et l'écran y cherche des sous-chaînes. Ça marche — jusqu'au
+jour où la phrase change, et ça ne se traduit pas.
+
+`ForbiddenError` accepte donc un **code** facultatif, que le gestionnaire
+d'erreurs transmet (seulement sur les 4xx, pour ne jamais laisser filer un code
+de pilote de base de données). Deux refus en portent un :
+`cannot_delete_self` et `cannot_change_own_role`. Les refus **ordinaires**
+n'en ont pas, et un contrôle le vérifie : « vous n'avez pas le droit » se dit
+pareil pour toutes les actions, et un code partout ne voudrait plus rien dire.
+
+### Ce qui reste sur Supabase, volontairement
+
+L'**invitation** (une edge function), la **réinitialisation de mot de passe**
+et l'**avatar** (un seau de stockage). Les trois appartiennent à
+l'authentification et au stockage, deux chantiers encore ouverts — et
+`user_profiles.id` est une clé étrangère vers `auth.users(id)`, donc un profil
+ne peut pas exister sans compte d'authentification.
+
+En passant : les trois lectures « qui a créé ça ? » et la page **Usines**
+(liste, activation, suppression) rejoignent leurs adaptateurs. La page Usines
+gagne au passage le message du serveur sur ses deux mutations — supprimer une
+usine encore utilisée répond **409** avec le nombre d'occurrences concernées,
+et l'écran affichait `common.error` à la place.
+
+### Où en est le front
+
+Hors adaptateurs, il ne reste dans les écrans que :
+
+| ce qui reste | combien | pourquoi |
+|---|---|---|
+| photos et stockage | 18 appels | attend la copie des 1 590 fichiers |
+| `supabase.auth.getSession()` | 2 | Supabase reste l'autorité d'authentification |
+| l'import Excel | 1 | insère des occurrences par lots, pas d'adresse |
+
 ## Ce qui est vérifié, et ce qui ne l'est pas
 
 Vérifié le 2026-11-22 :
@@ -364,10 +428,11 @@ Vérifié le 2026-11-22 :
   les deux moitiés se comprennent ;
 - `npm run build` — le bundle se construit (10 s sur C:).
 
-Et le 2026-11-22, au fil de la bascule : **119 contrôles** de `verify:routes`
+Et le 2026-11-22, au fil de la bascule : **123 contrôles** de `verify:routes`
 sur SQL Server (97 au départ ; deux pour `/meetings/links`, cinq pour les
 colonnes du tableau de bord et du jeu de données, onze pour les lignes en
-masse, quatre pour la piste d'audit), 485 tests sans base.
+masse, quatre pour la piste d'audit, quatre pour les codes de refus),
+485 tests sans base.
 
 Les contrôles sur les colonnes méritent une mention : ils **lisent les listes
 dans le code du navigateur** et vérifient que le serveur rend chacune. Les trois
@@ -386,7 +451,7 @@ des identifiants. Reste donc à faire, par quelqu'un qui peut se connecter :
 lever le drapeau contre un serveur joignable et faire le tour des écrans.
 
 ```bash
-VITE_API_AREAS=registries,revenue,meetings,dashboard,dataset,occurrences
+VITE_API_AREAS=registries,revenue,meetings,dashboard,dataset,occurrences,users
 ```
 
 - **Référentiels** : lister, créer, renommer, désactiver, supprimer (une entrée
@@ -405,7 +470,11 @@ VITE_API_AREAS=registries,revenue,meetings,dashboard,dataset,occurrences
   modifier l'en-tête, modifier une ligne, la classer (coûts), en ajouter une,
   en supprimer une, supprimer l'occurrence. Après chaque geste, **ouvrir la
   piste d'audit** : une entrée par modification, jamais deux. Et vérifier que
-  le titre de l'occurrence suit bien l'intitulé de sa première ligne.
+  le titre de l'occurrence suit bien l'intitulé de sa première ligne ;
+- **Comptes** : modifier un profil, changer un rôle, désactiver quelqu'un,
+  supprimer un compte qui a créé des occurrences (il doit être **désactivé**,
+  pas supprimé, et le dire). Puis essayer de changer **son propre** rôle : le
+  refus doit arriver traduit, pas en français brut.
 
 ## Ordre proposé pour la suite
 
@@ -416,9 +485,11 @@ VITE_API_AREAS=registries,revenue,meetings,dashboard,dataset,occurrences
    seule, le plus gros gain (une requête au lieu d'une douzaine), et les plus
    visibles : d'où les contrôles sur les colonnes.
 5. **Occurrences et lignes** — fait le 2026-11-22, piste d'audit comprise.
-6. **Photos** — la tranche serveur existe ; la bascule du front attend la copie
+6. **Comptes** — fait le 2026-11-22.
+7. **Photos** — la tranche serveur existe ; la bascule du front attend la copie
    des 1 590 fichiers sur le partage et la réécriture des 1 546 URL absolues.
-7. **Comptes**, puis l'**authentification**, qui attend la réponse sur Entra ID.
+8. **L'authentification**, qui attend la réponse sur Entra ID. L'**import
+   Excel** avec elle : il insère des occurrences par lots et n'a pas d'adresse.
 
-Ce qui reste du front tient donc à deux choses qui ne sont pas du code : la
-copie des photos, et la réponse sur Entra ID.
+Ce qui reste du front ne tient donc plus qu'à deux choses qui ne sont pas du
+code : la copie des photos, et la réponse sur Entra ID.

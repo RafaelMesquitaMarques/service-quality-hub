@@ -5,6 +5,8 @@ import { supabase } from './supabase'
 // et `fetchOccurrenceLines`, qui vivent dans ce fichier — les sortir créerait
 // un cycle d'imports pour ne rien gagner.
 import { api, usesApi } from './apiClient'
+import { usersApi } from './usersApi'
+import { registriesApi } from './registriesApi'
 import { useAuthStore } from '../store/authStore'
 import { getFiscalYear, getFiscalMonth, fiscalFieldsOf, currentFiscalYear } from '../utils/fiscal'
 
@@ -691,32 +693,20 @@ export const reportApi = {
 export { revenueApi } from './revenueApi'
 
 // ─── Admin API ───────────────────────────────────────────────────────────────
+// L'administration mélange trois mondes : les COMPTES (zone `users`, branchée
+// sur la couche API), les USINES (zone `registries`, branchée aussi), et
+// l'AUTHENTIFICATION — invitation, mot de passe, avatar — qui reste sur
+// Supabase tant que la question Entra ID n'est pas tranchée. Les trois
+// cohabitent ici, chacune sur son chemin.
 export const adminApi = {
-  users: async () => {
-    const { data, error } = await supabase
-      .from('user_profiles')
-      .select('*, plants(name)')
-      .order('created_at', { ascending: false })
-    if (error) throw error
-    const users = (data || []).map(u => ({
-      ...u,
-      plant_name: u.plants?.name || null,
-    }))
-    return { data: users }
-  },
+  users: () => usersApi.users(),
 
-  plants: async () => {
-    const { data, error } = await supabase
-      .from('plants')
-      .select('id, name, country, active')
-      .eq('active', true)
-      .order('name')
-    if (error) {
-      console.warn('plants table not found, returning empty')
-      return { data: [] }
-    }
-    return { data }
-  },
+  // L'erreur reste avalée, comme avant : une liste d'usines vide gêne, elle ne
+  // casse pas la page. Changer ça en même temps que la lecture cacherait une
+  // régression dans l'autre.
+  plants: async () => ({
+    data: await registriesApi.list('plants', { activeOnly: true }).catch(() => []),
+  }),
 
   inviteUser: async (payload) => {
     const { data: sessionData } = await supabase.auth.getSession()
@@ -740,15 +730,7 @@ export const adminApi = {
     return { data: result }
   },
 
-  updateUser: async (id, payload) => {
-    const { data, error } = await supabase
-      .from('user_profiles')
-      .update({ ...payload, updated_at: new Date().toISOString() })
-      .eq('id', id)
-      .select()
-    if (error) throw error
-    return { data: data?.[0] || null }
-  },
+  updateUser: (id, payload) => usersApi.updateUser(id, payload),
 
   uploadAvatar: async (userId, file) => {
     const ext  = file.name.split('.').pop()
@@ -761,19 +743,10 @@ export const adminApi = {
     return { data: { url: data.publicUrl } }
   },
 
-  // Suppression réelle via RPC SECURITY DEFINER (migration 2026-07-24).
-  // Retourne 'deleted', ou 'deactivated' si l'utilisateur a des
-  // enregistrements liés (occurrences, photos, réunions…).
-  removeUser: async (id) => {
-    const { data, error } = await supabase.rpc('admin_remove_user', { target_id: id })
-    if (error) throw error
-    return { data }
-  },
+  // Rend 'deleted', ou 'deactivated' si le compte a des enregistrements liés
+  // (occurrences, photos, réunions…) — ce n'est pas la même nouvelle.
+  removeUser: (id) => usersApi.removeUser(id),
 
-  stats: async () => {
-    const t = await supabase.from('tickets').select('*', { count: 'exact', head: true })
-    const u = await supabase.from('user_profiles').select('*', { count: 'exact', head: true })
-    return { data: { totalTickets: t.count, totalUsers: u.count } }
-  },
+  stats: () => usersApi.stats(),
 }
 

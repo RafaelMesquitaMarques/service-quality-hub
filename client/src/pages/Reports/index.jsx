@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import toast from 'react-hot-toast'
 import { supabase } from '../../services/supabase'
+import { usersApi } from '../../services/usersApi'
 import { reportApi } from '../../services/api'
 import { useAuthStore } from '../../store/authStore'
 import { PageHeader, Spinner } from '../../components/ui'
@@ -94,10 +95,10 @@ export default function ReportsPage() {
   })
   const { data: profiles } = useQuery({
     queryKey: ['user-profiles-names'],
-    queryFn: async () => {
-      const { data } = await supabase.from('user_profiles').select('id, full_name')
-      return data || []
-    },
+    // Les noms servent a afficher QUI a cree quoi. La lecture reste ouverte a
+    // tout compte actif ; c'est la largeur de ce qui est rendu qui se resserre
+    // (un compte ordinaire ne recoit ni les courriels ni les `perm_*`).
+    queryFn: () => usersApi.users().then(r => r.data).catch(() => []),
     staleTime: 30 * 60 * 1000,
   })
   const profileMap = useMemo(() => Object.fromEntries((profiles || []).map(p => [p.id, p.full_name])), [profiles])

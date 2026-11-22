@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '../../services/supabase'
+import { registriesApi } from '../../services/registriesApi'
 import { useThemeStore } from '../../store/themeStore'
 import { PageHeader, Spinner } from '../../components/ui'
 import PlantModal from './PlantModal'
@@ -21,37 +22,30 @@ export default function PlantsPage() {
 
   const { data: plants, isLoading } = useQuery({
     queryKey: ['plants-admin'],
-    queryFn: async () => {
-      const { data, error } = await supabase.from('plants').select('*').order('name')
-      if (error) throw error
-      return data
-    },
+    queryFn: () => registriesApi.list('plants'),
   })
 
   const toggleMutation = useMutation({
-    mutationFn: async ({ id, active }) => {
-      const { error } = await supabase.from('plants').update({ active }).eq('id', id)
-      if (error) throw error
-    },
+    mutationFn: ({ id, active }) => registriesApi.update('plants', id, { active }),
     onSuccess: () => {
       queryClient.invalidateQueries(['plants-admin'])
       queryClient.invalidateQueries(['plants'])
       toast.success(t('plants.status_updated'))
     },
-    onError: () => toast.error(t('common.error')),
+    onError: (e) => toast.error(e?.message || t('common.error')),
   })
 
   const deleteMutation = useMutation({
-    mutationFn: async (id) => {
-      const { error } = await supabase.from('plants').delete().eq('id', id)
-      if (error) throw error
-    },
+    mutationFn: (id) => registriesApi.remove('plants', id),
     onSuccess: () => {
       queryClient.invalidateQueries(['plants-admin'])
       queryClient.invalidateQueries(['plants'])
       toast.success(t('plants.deleted'))
     },
-    onError: () => toast.error(t('common.error')),
+    // Supprimer une usine encore utilisee repond 409 avec le nombre
+    // d occurrences concernees, et pointe vers le bouton « desactiver ».
+    // Afficher `common.error` a la place rendrait la protection invisible.
+    onError: (e) => toast.error(e?.message || t('common.error'), { duration: 8000 }),
   })
 
   const handleEdit  = (plant) => { setEditPlant(plant); setShowModal(true) }

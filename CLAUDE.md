@@ -309,6 +309,16 @@ logic with no database dependency (`npm run test:api`):
   confirmed in the screen, which then passes `allowEmpty`. Found on the way:
   the plant list — the grid's **columns** — swallowed its read error, and
   saving, which *replaces* the year, then wiped every per-plant amount.
+- **Users** (2026-11-22) — ports the `user_profiles_guard_privileges` trigger
+  (a non-admin may change only their **language**, even on their own profile)
+  and `admin_remove_user` (delete if possible, **deactivate** if referenced;
+  both paths return `'deleted'` or `'deactivated'`). Invitation, password
+  reset and avatar stay on Supabase — authentication and storage, both still
+  open. **`ForbiddenError` now takes an optional `code`**, passed through by
+  the error handler on 4xx only, so the browser stops looking for fragments of
+  a French sentence in the message (which does not translate): only
+  `cannot_delete_self` and `cannot_change_own_role` carry one, and a check
+  asserts that an ordinary refusal carries none.
 - **Occurrences and lines** (2026-11-22) — the core, and the only area that
   **writes** business data. It also moves the **audit trail**: the server
   writes it in the same transaction as the change, so `ticketApi.update` must
@@ -420,9 +430,12 @@ nothing answers 404, never 200.
 **Client** (`client/.env.local`): `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_API_URL`, `VITE_API_AREAS`
 
 `VITE_API_AREAS` is the **front switch**: a comma-separated list of areas that
-go through the API layer, empty by default so nothing changes. Six exist —
+go through the API layer, empty by default so nothing changes. Seven exist —
 `registries`, `revenue`, `meetings`, `dashboard`, `dataset`,
-`occurrences` — plus `all`.
+`occurrences`, `users` — plus `all`. Outside the adapters the screens hold
+only 18 photo/storage calls (waiting on the file copy), two
+`supabase.auth.getSession()` (Supabase stays the authentication authority)
+and the Excel import's bulk insert.
 An area is a set of tables, not a screen: Référentiels covers two areas, and
 Réunions is half on `meetings` and half still on Supabase (its occurrences and
 lines belong to the area that has not switched yet). Never key the switch off `VITE_API_URL` alone — it is

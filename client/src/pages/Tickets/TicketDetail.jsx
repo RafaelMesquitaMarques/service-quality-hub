@@ -11,6 +11,7 @@ import { registriesApi } from '../../services/registriesApi'
 // qu'on faisait ici, selon VITE_API_AREAS.
 import { linesApi, occurrenceHistoryApi } from '../../services/linesApi'
 import { supabase } from '../../services/supabase'
+import { usersApi } from '../../services/usersApi'
 import { PageHeader, Spinner, StatusBadge } from '../../components/ui'
 import { usePermissions } from '../../hooks/usePermissions'
 import { useThemeStore } from '../../store/themeStore'
@@ -987,10 +988,7 @@ export default function TicketDetail() {
 
   const { data: creator } = useQuery({
     queryKey: ['ticket-creator', ticket?.created_by],
-    queryFn: async () => {
-      const { data } = await supabase.from('user_profiles').select('full_name').eq('id', ticket.created_by).single()
-      return data
-    },
+    queryFn: () => usersApi.get(ticket.created_by).then(r => r.data).catch(() => null),
     enabled: !!ticket?.created_by,
   })
 

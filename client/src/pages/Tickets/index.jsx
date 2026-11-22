@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tansta
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { supabase } from '../../services/supabase'
+import { usersApi } from '../../services/usersApi'
 import { ticketApi, fetchOccurrenceLines, CURRENT_FISCAL_YEAR } from '../../services/api'
 import { fiscalYearsDown } from '../../utils/fiscal'
 import { customerOf } from '../../utils/customer'
@@ -203,10 +204,10 @@ export default function TicketsPage() {
   // Profils pour afficher/filtrer par créateur
   const { data: profiles, isError: profilesError } = useQuery({
     queryKey: ['user-profiles-names'],
-    queryFn: async () => {
-      const { data } = await supabase.from('user_profiles').select('id, full_name')
-      return data || []
-    },
+    // Les noms servent a afficher QUI a cree quoi. La lecture reste ouverte a
+    // tout compte actif ; c'est la largeur de ce qui est rendu qui se resserre
+    // (un compte ordinaire ne recoit ni les courriels ni les `perm_*`).
+    queryFn: () => usersApi.users().then(r => r.data).catch(() => []),
     staleTime: 30 * 60 * 1000,
   })
 
