@@ -108,10 +108,26 @@ logic with no database dependency (`npm run test:api`):
   enough — do not re-implement the cascade by hand. Photo file paths are
   collected before the delete and returned, to be cleared from storage *after*
   the commit.
+- `server/src/occurrences/lines.js` — the occurrence **lines**, which carry
+  the cost and the classification the dashboard aggregates. `cost_approx` is
+  **derived** (three cost parts minus the supplier credit, rounded to the cent)
+  and refused from the payload. It is recomputed on the **merged** state, and
+  **only when the patch touches a cost field** — recomputing on every write
+  would blank the cost of imported lines, whose costs were never itemised into
+  parts. Every write carries its audit entry (`line:*`, `line_added`,
+  `line_removed`) and the occurrence-title resynchronisation in the same
+  transaction. `sort_order` is computed server-side, inside the transaction.
+  Routes are nested — `/api/occurrences/:id/lines/:lineId` — so a line that
+  belongs to another occurrence answers 404 instead of being edited.
 - `server/src/occurrences/repository.js` — the only module that speaks SQL.
-  Verified against the real database on 2026-11-19 (`npm run verify:repository`):
-  `returning` gives `null` on zero rows, and a rollback really does undo both
-  the write and its history row. Not covered: `forUpdate` under concurrency.
+  Verified against the real database on 2026-11-19 and extended on 2026-11-22
+  (`npm run verify:repository`): `returning` gives `null` on zero rows, a
+  rollback really does undo both the write and its history row, `numeric`
+  comes back as **text** (so comparisons must be numeric, or re-saving an
+  unchanged row fabricates history), and `ticket_photos.line_id` is
+  `ON DELETE SET NULL` — deleting a line keeps its photos, which fall back to
+  the occurrence, so there is nothing to erase from storage. Not covered:
+  `forUpdate` under concurrency.
 
 Design notes and the endpoint inventory live in `docs/migration-azure/`.
 Target engine is **SQL Server** (see `docs/migration-azure/`). Its collation is

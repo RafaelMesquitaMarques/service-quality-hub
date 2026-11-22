@@ -92,6 +92,53 @@ function occurrenceRepository(trx) {
       const rows = await trx(TABLE).where({ id }).del().returning('*')
       return rows && rows.length ? rows[0] : null
     },
+
+    // ─── Lignes d'occurrence ─────────────────────────────────────────────────
+
+    /**
+     * Lignes d'une occurrence, dans l'ordre d'affichage.
+     *
+     * Le départage par `id` n'est pas cosmétique : `sort_order` vaut 0 par
+     * défaut, donc plusieurs lignes peuvent le partager, et le client se
+     * contentait de `.order('sort_order')`. L'ordre devenait alors celui que
+     * la base voulait bien rendre — or c'est cet ordre qui désigne la ligne
+     * dont l'intitulé devient le titre de l'occurrence. Le titre pouvait donc
+     * changer sans que rien n'ait changé.
+     */
+    async findLines(occurrenceId) {
+      return trx(LINES)
+        .where({ occurrence_id: occurrenceId })
+        .orderBy('sort_order', 'asc')
+        .orderBy('id', 'asc')
+    },
+
+    /** Instantané d'une ligne avant modification, verrou compris (cf. findById). */
+    async findLineById(id) {
+      const row = await trx(LINES).where({ id }).forUpdate().first()
+      return row || null
+    },
+
+    async insertLine(row) {
+      const rows = await trx(LINES).insert(row).returning('*')
+      return rows && rows.length ? rows[0] : null
+    },
+
+    /** null si l'écriture n'a touché aucune ligne — le service en fait un 404. */
+    async updateLine(id, patch) {
+      const rows = await trx(LINES).where({ id }).update(patch).returning('*')
+      return rows && rows.length ? rows[0] : null
+    },
+
+    /**
+     * Supprime une ligne. Les photos qui lui étaient rattachées ne sont PAS
+     * perdues : `ticket_photos.line_id` est en `ON DELETE SET NULL`, elles
+     * retombent donc au niveau de l'occurrence. Rien à effacer du stockage,
+     * contrairement à la suppression d'une occurrence entière.
+     */
+    async deleteLine(id) {
+      const rows = await trx(LINES).where({ id }).del().returning('*')
+      return rows && rows.length ? rows[0] : null
+    },
   }
 }
 

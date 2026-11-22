@@ -23,6 +23,12 @@ const {
 // dépend d'une seule vérification n'en est pas une.
 router.use(requireAuth)
 
+// Les lignes d'une occurrence ont leur propre routeur, monté ici : il hérite
+// ainsi de `requireAuth` et garde l'identifiant de l'occurrence dans
+// l'adresse. L'ordre de déclaration ne décide de rien : `/:id` ne couvre
+// qu'un seul segment, il ne peut donc pas absorber `/:id/lines`.
+router.use('/:id/lines', require('./occurrence-lines'))
+
 // Filtres acceptés sur la liste. Repris de `ticketApi.list` côté client :
 // l'API doit couvrir ce que l'écran fait déjà, pas ce qu'on aimerait qu'il fasse.
 const FILTRES_EGALITE = ['status', 'plant', 'brand', 'department', 'fiscal_year']

@@ -78,15 +78,45 @@ DELETE /occurrences/:id         transactionnel : cascade photos + lignes
 GET    /occurrences/:id/history
 ```
 
-### Lignes d'occurrence
+### Lignes d'occurrence — **FAIT le 2026-11-22**
 ```
-POST   /occurrences/:id/lines
-PATCH  /lines/:id
-DELETE /lines/:id
+GET    /occurrences/:id/lines
+POST   /occurrences/:id/lines              transactionnel : ligne + audit + titre
+PATCH  /occurrences/:id/lines/:lineId      transactionnel : écriture + audit + titre
+DELETE /occurrences/:id/lines/:lineId      transactionnel : audit + titre
 ```
-Chacune doit aussi écrire l'historique et resynchroniser l'intitulé de
-l'occurrence — aujourd'hui `syncOccurrenceTitle` est un appel client distinct
-qu'on peut oublier.
+Adresses **imbriquées**, et non `/lines/:id` comme prévu initialement : elles
+portent alors les deux identifiants, ce qui permet de vérifier que la ligne
+visée appartient bien à cette occurrence. Une ligne demandée sous une autre
+occurrence répond 404. Le navigateur, lui, modifie une ligne par son seul
+identifiant et ne vérifie rien.
+
+Chaque écriture porte l'historique et la resynchronisation du titre **dans la
+même transaction** — `syncOccurrenceTitle` était un appel client distinct qu'on
+pouvait oublier, et que rien ne rattrapait.
+
+Trois règles ont quitté le navigateur au passage :
+
+- **`cost_approx` est dérivé**, pas saisi : trois postes moins le crédit
+  fournisseur, arrondi au cent, `null` tant qu'aucun des quatre champs n'est
+  renseigné. Envoyé dans la requête, il est refusé et signalé dans
+  `rejectedFields`. Le recalcul se fait sur l'état **fusionné** (la demande
+  par-dessus la ligne en base) et **uniquement si la demande touche au
+  chiffrage** : sans cette condition, modifier l'usine d'une ligne importée —
+  dont le coût n'a jamais été ventilé en postes — remettrait ce coût à NULL.
+- **Le rang (`sort_order`) est calculé côté serveur**, dans la transaction. Le
+  client lisait le maximum dans son état local ; deux ajouts simultanés
+  produisaient deux lignes de même rang, donc un ordre indéterminé — et c'est
+  cet ordre qui désigne la ligne dont l'intitulé devient le titre.
+- **`completion_type` et les quantités sont validés** avant écriture : un 400
+  lisible au lieu d'une violation de contrainte remontée en 500.
+
+Vérifié contre la base réelle le 2026-11-22 (`npm run verify:repository`,
+sections 7 et 8, en rollback) : `cost_approx` revient en **texte** (NUMERIC),
+et resauvegarder à l'identique ne journalise rien ; `ticket_photos.line_id`
+est bien en `ON DELETE SET NULL`, donc supprimer une ligne ne perd aucune
+photo — 27 photos ont survécu à la suppression de leur ligne. Rien à effacer du
+stockage, contrairement à la suppression d'une occurrence.
 
 ### Photos
 ```

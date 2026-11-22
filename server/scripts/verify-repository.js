@@ -25,6 +25,7 @@ const { occurrenceRepository } = require('../src/occurrences/repository')
 const {
   updateOccurrence, createOccurrence, deleteOccurrence, NotFoundError,
 } = require('../src/occurrences/service')
+const { createLine, updateLine, deleteLine } = require('../src/occurrences/lines')
 
 function connectionString() {
   if (process.env.DATABASE_URL) return process.env.DATABASE_URL
@@ -181,6 +182,136 @@ async function main() {
         `${ap.lignes} lignes, ${ap.photos} photos, ${ap.hist} historique`)
       verifier('l\'occurrence elle-même est toujours là',
         !!(await db('tickets').where({ id: avecLignes.id }).first('id')))
+    }
+
+    // ── 7. Cycle complet d'une ligne, annulé ────────────────────────────────
+    console.log('\n7. Lignes d\'occurrence : ajout, modification, suppression — annulés')
+    try {
+      await db.transaction(async (trx) => {
+        const repo = occurrenceRepository(trx)
+
+        // Occurrence d'accueil créée dans la même transaction : aucune ligne
+        // réelle n'est touchée par ce bloc.
+        const { occurrence: hote } = await createOccurrence({
+          repo, user: { id: null },
+          header: { quality_issue: SONDE, issue_reception_date: '2026-11-22' },
+          lines: [],
+        })
+
+        const r1 = await createLine({
+          repo, occurrenceId: hote.id, user: { id: null },
+          payload: { quality_issue: SONDE + ' ligne 1', plant: 'SONDE' },
+        })
+        verifier('la ligne est créée avec un identifiant', !!r1.line && !!r1.line.id)
+        verifier('created_at est posé par la base', r1.line.created_at != null)
+        verifier('le rang de la première ligne est 0', r1.line.sort_order === 0)
+        verifier('l\'entrée line_added est écrite dans la transaction',
+          Number((await trx('ticket_history').where({ ticket_id: hote.id, field: 'line_added' }).count({ n: '*' }).first()).n) === 1)
+        verifier('le titre de l\'occurrence suit l\'intitulé de la ligne',
+          r1.title === SONDE + ' ligne 1', String(r1.title))
+
+        const r2 = await createLine({
+          repo, occurrenceId: hote.id, user: { id: null },
+          payload: { quality_issue: SONDE + ' ligne 2' },
+        })
+        verifier('le rang de la deuxième ligne est 1', r2.line.sort_order === 1)
+        verifier('le titre ne bouge pas : la ligne 1 le porte toujours', r2.title === null)
+        verifier('findLines rend les lignes dans l\'ordre',
+          (await repo.findLines(hote.id)).map(l => l.sort_order).join(',') === '0,1')
+
+        // Chiffrage : c'est la colonne que somment le tableau de bord et les
+        // rapports.
+        const r3 = await updateLine({
+          repo, id: r1.line.id, occurrenceId: hote.id, user: { id: null },
+          patch: { cost_furniture: 100.5, cost_freight: 20, supplier_credit: 30.5 },
+        })
+        verifier('cost_approx est dérivé et écrit', Number(r3.line.cost_approx) === 90,
+          `reçu : ${JSON.stringify(r3.line.cost_approx)}`)
+        // PostgreSQL rend les colonnes NUMERIC en TEXTE. Le service compare en
+        // nombres (history.sameValue) ; sans cela, rouvrir et resauvegarder
+        // sans rien changer fabriquerait des lignes d'historique.
+        verifier('l\'audit du coût dérivé est écrit',
+          r3.historyRows.some(h => h.field === 'line:cost_approx'),
+          r3.historyRows.map(h => h.field).join(', '))
+
+        const r4 = await updateLine({
+          repo, id: r1.line.id, occurrenceId: hote.id, user: { id: null },
+          patch: { cost_furniture: 100.5, cost_freight: 20, supplier_credit: 30.5 },
+        })
+        verifier('resauvegarder à l\'identique ne journalise rien', r4.historyRows.length === 0,
+          `type NUMERIC reçu : ${typeof r3.line.cost_approx} ; champs : ${r4.historyRows.map(h => h.field).join(', ')}`)
+
+        try {
+          await updateLine({ repo, id: r2.line.id, occurrenceId: UUID_ABSENT, user: { id: null }, patch: { plant: 'X' } })
+          verifier('une ligne d\'une autre occurrence est un 404', false, 'aucune erreur levée')
+        } catch (e) {
+          verifier('une ligne d\'une autre occurrence est un 404', e instanceof NotFoundError)
+        }
+
+        verifier('updateLine sur un identifiant absent renvoie null',
+          (await repo.updateLine(UUID_ABSENT, { plant: 'X' })) === null)
+        verifier('deleteLine sur un identifiant absent renvoie null',
+          (await repo.deleteLine(UUID_ABSENT)) === null)
+
+        // Supprimer la ligne qui porte le titre : la suivante prend le relais.
+        const r5 = await deleteLine({ repo, id: r1.line.id, occurrenceId: hote.id, user: { id: null } })
+        verifier('la suppression renvoie la ligne supprimée', r5.line.id === r1.line.id)
+        verifier('le titre bascule sur la ligne suivante', r5.title === SONDE + ' ligne 2', String(r5.title))
+        verifier('l\'en-tête porte bien le nouveau titre',
+          (await trx('tickets').where({ id: hote.id }).first('quality_issue')).quality_issue === SONDE + ' ligne 2')
+        verifier('l\'entrée line_removed est écrite',
+          Number((await trx('ticket_history').where({ ticket_id: hote.id, field: 'line_removed' }).count({ n: '*' }).first()).n) === 1)
+
+        throw new Error('__ROLLBACK_VOULU__')
+      })
+    } catch (e) { if (e.message !== '__ROLLBACK_VOULU__') throw e }
+
+    verifier('aucune sonde de ligne n\'a survécu au rollback',
+      Number((await db('occurrence_lines').where('quality_issue', 'like', SONDE + '%').count({ n: '*' }).first()).n) === 0)
+
+    // ── 8. Supprimer une ligne ne perd pas ses photos ───────────────────────
+    //
+    // ticket_photos.line_id est en ON DELETE SET NULL, pas CASCADE : les photos
+    // d'une ligne supprimée retombent au niveau de l'occurrence. C'est pour ça
+    // que deleteLine ne renvoie aucun chemin de stockage à effacer, contrairement
+    // à deleteOccurrence. Relevé sur le schéma — vérifié ici sur la base.
+    console.log('\n8. Photos d\'une ligne : SET NULL, pas CASCADE')
+    const ligneAvecPhotos = await db('ticket_photos')
+      .whereNotNull('line_id')
+      .groupBy('line_id')
+      .select('line_id')
+      .count({ n: '*' })
+      .orderBy('n', 'desc')
+      .first()
+
+    if (!ligneAvecPhotos) {
+      console.log('  (aucune photo rattachée à une ligne — bloc sauté)')
+    } else {
+      const nbPhotos = Number(ligneAvecPhotos.n)
+      console.log(`   témoin : une ligne portant ${nbPhotos} photo(s)`)
+      try {
+        await db.transaction(async (trx) => {
+          const repo = occurrenceRepository(trx)
+          const avant = await repo.findLineById(ligneAvecPhotos.line_id)
+          const compter = async (critere) =>
+            Number((await trx('ticket_photos').where(critere).count({ n: '*' }).first()).n)
+
+          const totalAvant = await compter({ ticket_id: avant.occurrence_id })
+          await deleteLine({ repo, id: ligneAvecPhotos.line_id, occurrenceId: avant.occurrence_id, user: { id: null } })
+
+          const totalApres = await compter({ ticket_id: avant.occurrence_id })
+          verifier('aucune photo n\'est perdue avec la ligne', totalApres === totalAvant,
+            `${totalApres} / ${totalAvant}`)
+          verifier('line_id est passé à NULL', (await compter({ line_id: ligneAvecPhotos.line_id })) === 0)
+          throw new Error('__ROLLBACK_VOULU__')
+        })
+      } catch (e) { if (e.message !== '__ROLLBACK_VOULU__') throw e }
+
+      const apresPhotos = Number((await db('ticket_photos').where({ line_id: ligneAvecPhotos.line_id }).count({ n: '*' }).first()).n)
+      verifier('après le rollback, les photos sont de nouveau sur leur ligne', apresPhotos === nbPhotos,
+        `${apresPhotos} / ${nbPhotos}`)
+      verifier('la ligne elle-même est toujours là',
+        !!(await db('occurrence_lines').where({ id: ligneAvecPhotos.line_id }).first('id')))
     }
 
     console.log(`\n${echecs === 0 ? 'TOUT PASSE' : echecs + ' ECHEC(S)'}`)

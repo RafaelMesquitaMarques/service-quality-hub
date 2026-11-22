@@ -116,6 +116,48 @@ async function main() {
       (await appel('/00000000-0000-0000-0000-000000000000',
         { role: 'admin', methode: 'PATCH', corps: { comment: 'x' } })).status === 404)
 
+    console.log('\n6. Lignes d\'occurrence')
+    //
+    // AUCUNE écriture ne doit aboutir ici. Les deux requêtes de modification
+    // envoyées sont construites pour être refusées AVANT d'atteindre la base :
+    //   - l'une vise une ligne qui n'existe pas ;
+    //   - l'autre porte un corps VIDE, que le service renvoie sans rien écrire
+    //     même si la vérification d'appartenance venait à manquer.
+    const UUID_RIEN = '00000000-0000-0000-0000-000000000000'
+    const uneLigne = await db('occurrence_lines').whereNotNull('occurrence_id').first('id', 'occurrence_id')
+
+    if (!uneLigne) {
+      console.log('  (aucune ligne en base — bloc sauté)')
+    } else {
+      const lst = await appel(`/${uneLigne.occurrence_id}/lines`, { role: 'viewer' })
+      verifier('un viewer lit les lignes : 200', lst.status === 200, `${lst.data?.total} ligne(s)`)
+      const rangs = (lst.data?.lines || []).map(l => Number(l.sort_order))
+      verifier('les lignes arrivent triées par rang',
+        rangs.every((r, i) => i === 0 || rangs[i - 1] <= r), rangs.join(','))
+
+      verifier('occurrence inconnue : 404',
+        (await appel(`/${UUID_RIEN}/lines`, { role: 'admin' })).status === 404)
+
+      verifier('un viewer n\'ajoute pas de ligne : 403',
+        (await appel(`/${uneLigne.occurrence_id}/lines`,
+          { role: 'viewer', methode: 'POST', corps: { quality_issue: 'x' } })).status === 403)
+      verifier('un viewer ne modifie pas une ligne : 403',
+        (await appel(`/${uneLigne.occurrence_id}/lines/${uneLigne.id}`,
+          { role: 'viewer', methode: 'PATCH', corps: {} })).status === 403)
+      verifier('un viewer ne supprime pas une ligne : 403',
+        (await appel(`/${uneLigne.occurrence_id}/lines/${uneLigne.id}`,
+          { role: 'viewer', methode: 'DELETE' })).status === 403)
+
+      verifier('ligne inexistante : 404',
+        (await appel(`/${uneLigne.occurrence_id}/lines/${UUID_RIEN}`,
+          { role: 'admin', methode: 'PATCH', corps: { plant: 'x' } })).status === 404)
+      // Corps vide : même si l'appartenance n'était pas vérifiée, rien ne
+      // s'écrirait. Un 404 prouve que la vérification a bien eu lieu.
+      verifier('ligne appartenant à une autre occurrence : 404',
+        (await appel(`/${UUID_RIEN}/lines/${uneLigne.id}`,
+          { role: 'admin', methode: 'PATCH', corps: {} })).status === 404)
+    }
+
     console.log(`\n${echecs === 0 ? 'TOUT PASSE' : echecs + ' ECHEC(S)'}`)
   } finally {
     serveur.close()
