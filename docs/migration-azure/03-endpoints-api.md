@@ -19,10 +19,10 @@ Il complète [02-modele-autorisation.md](02-modele-autorisation.md), qui dit
 | Rapports enregistrés | **fait** (2026-11-22) |
 | Utilisateurs | à faire |
 | Tableau de bord (`/dashboard`) | **fait** (2026-11-22) |
-| Jeu de données des rapports (`/reports/dataset`) | à faire |
+| Jeu de données des rapports (`/reports/dataset`) | **fait** (2026-11-22) |
 | Photos | en attente — la destination du stockage conditionne le dessin |
 
-310 tests sans base (`npm run test:api`), plus deux scripts qui vérifient
+326 tests sans base (`npm run test:api`), plus deux scripts qui vérifient
 contre la vraie base sans rien y changer : `npm run verify:repository`
 (tout ce qui écrit se passe dans une transaction annulée) et
 `npm run verify:routes` (aucune écriture — les requêtes de modification
@@ -261,10 +261,75 @@ revenir deux fois, ou manquer. Le chargement du module Rapports s'en protège
 (dédoublonnage et comparaison au nombre attendu) ; celui du tableau de bord,
 non.
 
-### Reste à faire : le jeu de données des rapports
+### Jeu de données des rapports — **FAIT le 2026-11-22**
+
 ```
-GET    /reports/dataset         le jeu de données complet
+GET  /api/reports/dataset      tout l'historique, en une réponse
 ```
+
+Six lectures SQL. Le navigateur en fait une quinzaine : deux comptages, puis
+une requête par page de 1000 pour les occurrences, autant pour les lignes,
+autant pour l'historique des coûts et les liens de réunion, plus les profils et
+les trois référentiels.
+
+Pas de pagination, et c'est volontaire : le moteur de rapports filtre et agrège
+**en mémoire**, sur le jeu complet. Lui en servir une partie ne ferait pas un
+rapport plus rapide, il ferait un rapport **faux**.
+
+Comme le tableau de bord, cette route ne calcule rien — filtres, agrégations et
+exports restent dans `client/src/pages/Reports/engine/`, couverts par
+`npm run test:reports`. Deux choses la distinguent pourtant de la version
+navigateur, et toutes deux portent sur la **confiance** qu'on peut avoir dans
+le jeu rendu.
+
+**Un seul instant.** Le client lit les occurrences, puis les lignes, puis
+l'historique — à des moments différents. Une occurrence créée entre deux
+lectures peut arriver avec ses lignes et sans en-tête. Ici, tout est lu dans
+une transaction en **lecture répétable** : les six lectures voient la même
+base. Vérifié contre le pilote, puisqu'un niveau d'isolation refusé n'aurait
+échoué qu'au premier appel réel.
+
+**Plus rien à tronquer.** Le client pagine par 1000 et compare ce qu'il a reçu
+au nombre attendu, parce qu'une insertion pendant la lecture décale les pages —
+une ligne peut revenir deux fois, ou manquer. Il déduplique et refuse
+d'afficher un export court (`REPORT_INCOMPLETE`). Sans pagination, ces deux
+précautions n'ont plus d'objet : la garantie devient structurelle au lieu
+d'être vérifiée après coup.
+
+Un détail qui aurait fait une différence silencieuse : `plants.active` peut
+être **NULL** (la colonne n'y est pas NOT NULL). Le client filtre sur
+`active !== false`, donc NULL compte comme actif ; un `whereNot('active',
+false)` en SQL aurait laissé ces usines de côté, et elles seraient apparues
+« hors référentiel » dans les filtres.
+
+#### Mesuré contre la vraie base, en lecture seule
+
+| | |
+|---|---|
+| Occurrences | **2574** |
+| Lignes | **2828** |
+| Liens de réunion | 413 |
+| Occurrences à coût saisi à la main | 395, par un `distinct` SQL |
+| Réponse HTTP complète | 1359 ms |
+
+Le `distinct` compte : le client pagine les 12 640 lignes d'historique —
+filtrées, mais toujours par pages de 1000 — pour n'en tirer qu'un ensemble
+d'identifiants.
+
+#### Au passage : un identifiant mal formé rendait 500
+
+Toutes les clés primaires sont des `uuid`. Donné autre chose, PostgreSQL ne
+répond pas « rien trouvé » : il lève `22P02 invalid input syntax for type
+uuid`, que le gestionnaire d'erreurs transforme en **500**. Vérifié le
+2026-11-22 sur `saved_reports`, `tickets` et `meetings` — c'est le même
+22P02 partout, donc le défaut touchait **toutes** les tranches, pas seulement
+les rapports.
+
+C'est ce qui l'a fait remarquer : `/api/reports/dataset` serait tombé sur la
+route `/:id` des rapports et aurait rendu 500. Une garde posée sur chaque
+routeur en fait un **404** — une adresse mal formée ne désigne rien, ce n'est
+pas une panne du serveur. L'ordre de montage reste correct, mais il n'est plus
+la seule chose qui tient.
 
 ### Revenus — **FAIT le 2026-11-22**
 

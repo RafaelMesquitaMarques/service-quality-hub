@@ -14,9 +14,16 @@
 
 const router = require('express').Router({ mergeParams: true })
 const { requireCan } = require('../middleware/authorize')
+const { gardeUuidParam, exigerUuids } = require('../middleware/uuid')
 const { getKnex } = require('../db/knex')
 const { occurrenceRepository } = require('../occurrences/repository')
 const { createLine, updateLine, deleteLine } = require('../occurrences/lines')
+
+// `id` vient du chemin de MONTAGE du routeur parent, donc router.param ne s y
+// declenche pas — mergeParams l a deja pose sur req.params, un middleware
+// ordinaire suffit. `lineId`, lui, appartient a ce routeur.
+router.use(exigerUuids('id'))
+router.param('lineId', gardeUuidParam)
 
 /**
  * L'occurrence existe-t-elle ? Une ligne demandée sous une occurrence inconnue

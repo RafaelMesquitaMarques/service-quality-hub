@@ -12,6 +12,7 @@
 const router = require('express').Router()
 const { requireAuth } = require('../middleware/auth')
 const { requireCan, requireCanOn } = require('../middleware/authorize')
+const { gardeUuidParam } = require('../middleware/uuid')
 const { getKnex } = require('../db/knex')
 const { occurrenceRepository, VIEW } = require('../occurrences/repository')
 const {
@@ -22,6 +23,9 @@ const {
 // désactivés, et `policy.js` les refuse une seconde fois — une barrière qui
 // dépend d'une seule vérification n'en est pas une.
 router.use(requireAuth)
+// Un identifiant mal forme n est pas une panne : PostgreSQL leve 22P02 sur une
+// colonne uuid, ce qui deviendrait un 500. La garde en fait un 404.
+router.param('id', gardeUuidParam)
 
 // Les lignes d'une occurrence ont leur propre routeur, monté ici : il hérite
 // ainsi de `requireAuth` et garde l'identifiant de l'occurrence dans

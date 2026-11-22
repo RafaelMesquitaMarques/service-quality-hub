@@ -10,6 +10,7 @@
 const express = require('express')
 const { requireAuth } = require('../middleware/auth')
 const { requireCan } = require('../middleware/authorize')
+const { gardeUuidParam } = require('../middleware/uuid')
 const { getKnex } = require('../db/knex')
 const { registryRepository } = require('../registries/repository')
 const {
@@ -25,6 +26,8 @@ function routeurRegistre(cle) {
   const router = express.Router()
 
   router.use(requireAuth)
+  // Un identifiant mal forme devient 404, pas 500 (22P02 sur une colonne uuid).
+  router.param('id', gardeUuidParam)
 
   /**
    * GET — la liste, par nom.

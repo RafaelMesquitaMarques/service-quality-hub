@@ -20,6 +20,7 @@
 const router = require('express').Router()
 const { requireAuth } = require('../middleware/auth')
 const { requireCan } = require('../middleware/authorize')
+const { gardeUuidParam } = require('../middleware/uuid')
 const { getKnex } = require('../db/knex')
 const { meetingRepository } = require('../meetings/repository')
 const {
@@ -29,6 +30,12 @@ const {
 } = require('../meetings/service')
 
 router.use(requireAuth)
+
+// Un identifiant mal forme n est pas une panne : PostgreSQL leve 22P02 sur une
+// colonne uuid, ce qui deviendrait un 500. La garde en fait un 404.
+router.param('id', gardeUuidParam)
+router.param('occurrenceId', gardeUuidParam)
+router.param('actionId', gardeUuidParam)
 
 const LIMITE_DEFAUT = 100
 const LIMITE_MAX = 500

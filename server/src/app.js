@@ -20,6 +20,7 @@ const { monterRegistres } = require('./routes/registries')
 const revenueRoutes = require('./routes/revenue')
 const reportRoutes = require('./routes/reports')
 const dashboardRoutes = require('./routes/dashboard')
+const datasetRoutes = require('./routes/dataset')
 
 const app = express()
 
@@ -45,6 +46,9 @@ app.use('/api/occurrences',    occurrenceRoutes)
 app.use('/api/meetings',       meetingApiRoutes)
 monterRegistres(app)
 app.use('/api/revenue',        revenueRoutes)
+// AVANT /api/reports : le montage le plus specifique doit gagner, sinon la
+// route /:id des rapports capterait « dataset ».
+app.use('/api/reports/dataset', datasetRoutes)
 app.use('/api/reports',        reportRoutes)
 app.use('/api/dashboard',      dashboardRoutes)
 

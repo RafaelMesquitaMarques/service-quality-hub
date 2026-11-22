@@ -84,6 +84,7 @@ async function main() {
   const appelRevenu = (chemin, opts = {}) => appel(chemin, { ...opts, racine: RACINE + '/revenue' })
   const appelRapport = (chemin, opts = {}) => appel(chemin, { ...opts, racine: RACINE + '/reports' })
   const appelTableau = (chemin, opts = {}) => appel(chemin, { ...opts, racine: RACINE + '/dashboard' })
+  const appelJeu = (chemin, opts = {}) => appel(chemin, { ...opts, racine: RACINE + '/reports/dataset' })
 
   try {
     console.log('1. Authentification')
@@ -353,6 +354,40 @@ async function main() {
         (await appelTableau('/?fiscal_year=bidon', { role: 'viewer' })).status === 400)
       verifier('une annee sans donnees rend des listes vides : 200',
         (await appelTableau('/?fiscal_year=2001', { role: 'viewer' })).status === 200)
+    }
+
+    console.log('\n12. Jeu de donnees des rapports')
+    //
+    // Lecture seule de bout en bout.
+    const t1 = Date.now()
+    const jeu = await appelJeu('/', { role: 'viewer' })
+    const msJeu = Date.now() - t1
+    verifier('un viewer charge tout le jeu : 200', jeu.status === 200,
+      `${jeu.data?.counts?.tickets} occurrences, ${jeu.data?.counts?.lines} lignes, ${msJeu} ms`)
+    verifier('l adresse n est PAS captee par la route /:id des rapports',
+      jeu.status === 200 && Array.isArray(jeu.data?.tickets))
+    verifier('les comptes annonces correspondent aux listes rendues',
+      jeu.data?.counts?.tickets === jeu.data?.tickets?.length &&
+      jeu.data?.counts?.lines === jeu.data?.lines?.length)
+    verifier('les referentiels sont des listes de noms',
+      ['departments', 'categories', 'plants'].every(k => Array.isArray(jeu.data?.referentials?.[k])),
+      `${jeu.data?.referentials?.departments?.length} departements`)
+
+    console.log('\n13. Identifiants mal formes : 404, jamais 500')
+    //
+    // PostgreSQL leve 22P02 sur une colonne uuid, ce qui devenait un 500 — une
+    // panne annoncee la ou il n y a qu une adresse qui ne designe rien.
+    const malFormes = [
+      ['occurrences', '/pas-un-uuid'],
+      ['occurrences', '/pas-un-uuid/lines'],
+      ['meetings', '/12'],
+      ['meetings', '/' + UUID_RIEN + '/actions/abc'],
+      ['brands', '/dataset'],
+      ['reports', '/dataset-bidon'],
+    ]
+    for (const [cle, chemin] of malFormes) {
+      const r = await appel(chemin, { role: 'admin', racine: RACINE + '/' + cle })
+      verifier(`GET /api/${cle}${chemin} : 404`, r.status === 404, 'recu ' + r.status)
     }
 
     console.log(`\n${echecs === 0 ? 'TOUT PASSE' : echecs + ' ECHEC(S)'}`)

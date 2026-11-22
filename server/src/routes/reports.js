@@ -9,6 +9,7 @@
 const router = require('express').Router()
 const { requireAuth } = require('../middleware/auth')
 const { requireCanOn, readableBy } = require('../middleware/authorize')
+const { gardeUuidParam } = require('../middleware/uuid')
 const { getKnex } = require('../db/knex')
 const { reportRepository, TABLE } = require('../reports/repository')
 const {
@@ -16,6 +17,9 @@ const {
 } = require('../reports/service')
 
 router.use(requireAuth)
+// Un identifiant mal forme n est pas une panne : PostgreSQL leve 22P02 sur une
+// colonne uuid, ce qui deviendrait un 500. La garde en fait un 404.
+router.param('id', gardeUuidParam)
 
 /** Charge la ligne visée, pour les gardes qui en ont besoin. */
 const charger = (req) => getKnex()(TABLE).where({ id: req.params.id }).first()

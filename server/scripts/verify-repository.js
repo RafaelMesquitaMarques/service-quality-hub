@@ -39,6 +39,8 @@ const revenueService = require('../src/revenue/service')
 const { reportRepository } = require('../src/reports/repository')
 const reportService = require('../src/reports/service')
 const { dashboardRepository } = require('../src/dashboard/repository')
+const { datasetRepository } = require('../src/dataset/repository')
+const datasetService = require('../src/dataset/service')
 
 function connectionString() {
   if (process.env.DATABASE_URL) return process.env.DATABASE_URL
@@ -738,6 +740,78 @@ async function main() {
       verifier('les lignes d une occurrence arrivent dans l ordre d affichage',
         parOccurrence.every((l, i) => i === 0 || Number(parOccurrence[i - 1].sort_order) <= Number(l.sort_order)))
     }
+
+    // ── 14. Jeu de donnees des rapports : rien ne manque ────────────────────
+    //
+    // Bloc EN LECTURE, dans une transaction en lecture repetable — c est
+    // justement ce que la route fait, et il faut verifier que le pilote
+    // l accepte : si knex refusait le niveau d isolation, la route echouerait
+    // au premier appel et nulle part ailleurs.
+    console.log('\n14. Jeu de donnees des rapports : rien ne manque')
+    const compterDirect = async (table, filtre = null) => {
+      let q = db(table)
+      if (filtre) q = filtre(q)
+      return Number((await q.count({ n: '*' }).first()).n)
+    }
+    const attendus = {
+      tickets: await compterDirect('tickets_with_cost'),
+      lignes: await compterDirect('occurrence_lines'),
+      profils: await compterDirect('user_profiles'),
+      liens: await compterDirect('meeting_tickets'),
+    }
+    console.log(`   base : ${attendus.tickets} occurrences, ${attendus.lignes} lignes, ${attendus.liens} liens de reunion`)
+
+    const t0 = Date.now()
+    const jeu = await db.transaction(
+      (trx) => datasetService.loadReportDataset({ repo: datasetRepository(trx) }),
+      { isolationLevel: 'repeatable read' })
+    const msJeu = Date.now() - t0
+
+    verifier('la transaction en lecture repetable est acceptee par le pilote', !!jeu,
+      `${msJeu} ms`)
+    verifier('toutes les occurrences sont la', jeu.counts.tickets === attendus.tickets,
+      `${jeu.counts.tickets} / ${attendus.tickets}`)
+    verifier('toutes les lignes sont la', jeu.counts.lines === attendus.lignes,
+      `${jeu.counts.lines} / ${attendus.lignes}`)
+    verifier('tous les profils sont la', jeu.counts.profiles === attendus.profils,
+      `${jeu.counts.profiles} / ${attendus.profils}`)
+    verifier('la jointure des reunions ne perd aucun lien',
+      jeu.counts.meetingLinks === attendus.liens,
+      `${jeu.counts.meetingLinks} / ${attendus.liens}`)
+
+    // Le plafond de 1000 lignes de PostgREST, qui obligeait le client a
+    // paginer, n existe pas ici.
+    verifier('plus de 1000 occurrences en une seule lecture', jeu.counts.tickets > 1000,
+      String(jeu.counts.tickets))
+
+    const coutsAttendus = (await db('ticket_history')
+      .whereIn('field', ['line:cost_furniture', 'line:cost_freight', 'line:cost_install',
+        'line:cost_approx', 'line:supplier_credit'])
+      .whereNotNull('ticket_id')
+      .distinct('ticket_id')).length
+    verifier('le distinct des couts edites est fait en SQL, pas en memoire',
+      jeu.counts.costEdited === coutsAttendus,
+      `${jeu.counts.costEdited} / ${coutsAttendus}`)
+
+    // plants.active peut etre NULL : le client filtre sur active !== false,
+    // donc NULL compte comme actif. Un whereNot('active', false) laisserait
+    // ces lignes de cote en SQL.
+    for (const table of ['departments', 'categories', 'plants']) {
+      const attendu = await compterDirect(table, q =>
+        q.where(function () { this.where('active', true).orWhereNull('active') }))
+      verifier(`referentiel ${table} : les actifs, NULL compris`,
+        jeu.referentials[table].length === attendu,
+        `${jeu.referentials[table].length} / ${attendu}`)
+    }
+
+    const idsOcc = new Set(jeu.tickets.map(t => t.id))
+    verifier('aucune ligne orpheline dans le jeu',
+      jeu.lines.every(l => idsOcc.has(l.occurrence_id)))
+    verifier('les colonnes des occurrences sont celles du moteur de rapports',
+      ['id', 'occurrence_no', 'sc_number', 'status', 'fiscal_year', 'project_name', 'brand']
+        .every(c => c in (jeu.tickets[0] || {})),
+      Object.keys(jeu.tickets[0] || {}).length + ' colonnes')
+    verifier('loadedAt est horodate', typeof jeu.loadedAt === 'string' && jeu.loadedAt.length > 10)
 
     console.log(`\n${echecs === 0 ? 'TOUT PASSE' : echecs + ' ECHEC(S)'}`)
   } finally {

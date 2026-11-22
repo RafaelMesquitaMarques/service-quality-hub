@@ -200,6 +200,23 @@ logic with no database dependency (`npm run test:api`):
 - `server/src/fiscal.js` — one definition of what counts as a plausible
   fiscal year, shared by the dashboard and the revenue grid.
 
+- `server/src/dataset/` — `GET /api/reports/dataset`, the whole history in
+  one response: six SQL reads where the browser makes about fifteen. No
+  pagination on purpose — the reports engine filters and aggregates **in
+  memory** over the complete set, so serving part of it would not make a
+  faster report, it would make a wrong one. Read inside a **repeatable read**
+  transaction so the six reads see the same database; the browser reads
+  occurrences, then lines, then history at different moments. Mounted at
+  `/api/reports/dataset` **before** `/api/reports` in `app.js`, so the
+  more specific mount wins. Watch `plants.active`: it is nullable, and the
+  client treats NULL as active, so the SQL must be
+  `active = true OR active IS NULL`.
+- `server/src/middleware/uuid.js` — every primary key is a `uuid`, and
+  PostgreSQL answers a malformed one with `22P02`, which the error handler
+  turned into a **500**. The guard makes it a **404** on every router
+  (`router.param('id', gardeUuidParam)`, plus `exigerUuids` for params that
+  come from a nested router's mount path, where `router.param` does not fire).
+
 Design notes and the endpoint inventory live in `docs/migration-azure/`.
 Target engine is **SQL Server** (see `docs/migration-azure/`). Its collation is
 case-insensitive but **codepage 1252, not UTF-8** — so every text column must be
