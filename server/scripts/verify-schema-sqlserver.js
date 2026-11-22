@@ -12,7 +12,10 @@
 // peut donc tourner contre une base en service — mais il est fait pour une
 // base VIDE, fraîchement convertie.
 
+const fs = require('fs')
+const path = require('path')
 const knexFactory = require('knex')
+const { configurerTypesPg } = require('../src/db/knex')
 
 function cible() {
   const manquants = ['MSSQL_HOST', 'MSSQL_USER', 'MSSQL_PASSWORD', 'MSSQL_DATABASE']
@@ -37,6 +40,31 @@ function cible() {
     pool: { min: 0, max: 3 },
   })
 }
+
+/** La source, pour la comparaison des vues. Facultative. */
+function source() {
+  let url = process.env.DATABASE_URL
+  if (!url) {
+    const repli = path.join(process.env.USERPROFILE || process.env.HOME || '', '.checkmate', 'supabase-db-url.txt')
+    if (fs.existsSync(repli)) {
+      const m = fs.readFileSync(repli, 'utf8').match(/postgres(?:ql)?:\/\/\S+/)
+      if (m) url = m[0]
+    }
+  }
+  if (!url) return null
+  configurerTypesPg()
+  return knexFactory({ client: 'pg', connection: url, pool: { min: 0, max: 2 } })
+}
+
+// Les quatre formes que prend le coût d'une occurrence. La troisième est la
+// subtilité du `NULLIF` : une somme de lignes EXACTEMENT nulle retombe sur le
+// coût de l'en-tête — ce n'est pas la même chose que « pas de lignes ».
+const FORMES_COUT = [
+  { nom: 'aucune ligne', entete: 100, lignes: [], attendu: 100 },
+  { nom: 'lignes chiffrées', entete: 100, lignes: [30, 20], attendu: 50 },
+  { nom: 'somme des lignes EXACTEMENT nulle', entete: 100, lignes: [40, -40], attendu: 100 },
+  { nom: 'lignes sans montant', entete: 100, lignes: [null, null], attendu: 100 },
+]
 
 let echecs = 0
 function verifier(nom, ok, detail = '') {
@@ -148,6 +176,60 @@ async function main() {
       verifier('un numéro est attribué, au-delà de l existant', Number(row.occurrence_no) > 2500,
         String(row.occurrence_no))
     })
+
+    // ── 8. Les vues rendent-elles la même chose que PostgreSQL ? ───────────
+    //
+    // Mêmes entrées, les deux moteurs, même sortie. C'est la seule façon de
+    // savoir si la réécriture de `tickets_with_cost` — quatre enveloppes
+    // ramenées à une sous-requête — dit toujours la même chose.
+    console.log('\n8. tickets_with_cost : les deux moteurs, les mêmes entrées')
+    const pg = source()
+    if (!pg) {
+      console.log('  (pas de DATABASE_URL — comparaison sautée)')
+    } else {
+      try {
+        for (const forme of FORMES_COUT) {
+          const lus = {}
+
+          // Côté SQL Server.
+          await annule(db, async (trx) => {
+            const [t] = await trx('tickets')
+              .insert({ id: trx.raw('NEWID()'), quality_issue: 'Sonde vue',
+                issue_reception_date: '2026-11-22', cost_approx: forme.entete })
+              .returning(['id'])
+            for (const montant of forme.lignes) {
+              await trx('occurrence_lines').insert({
+                id: trx.raw('NEWID()'), occurrence_id: t.id, cost_approx: montant,
+              })
+            }
+            const vue = await trx('tickets_with_cost').where({ id: t.id }).first('real_cost')
+            lus.mssql = vue ? Number(vue.real_cost) : null
+          })
+
+          // Côté PostgreSQL, exactement les mêmes entrées.
+          try {
+            await pg.transaction(async (trx) => {
+              const [t] = await trx('tickets')
+                .insert({ quality_issue: 'Sonde vue', issue_reception_date: '2026-11-22',
+                  cost_approx: forme.entete })
+                .returning(['id'])
+              for (const montant of forme.lignes) {
+                await trx('occurrence_lines').insert({ occurrence_id: t.id, cost_approx: montant })
+              }
+              const vue = await trx('tickets_with_cost').where({ id: t.id }).first('real_cost')
+              lus.pg = vue ? Number(vue.real_cost) : null
+              throw new Error(ROLLBACK)
+            })
+          } catch (e) { if (e.message !== ROLLBACK) throw e }
+
+          verifier(`${forme.nom}`,
+            lus.mssql === forme.attendu && lus.pg === forme.attendu,
+            `SQL Server ${lus.mssql} / PostgreSQL ${lus.pg} / attendu ${forme.attendu}`)
+        }
+      } finally {
+        await pg.destroy()
+      }
+    }
 
     console.log(`\n${echecs === 0 ? 'TOUT PASSE' : echecs + ' ECHEC(S)'}`)
   } finally {

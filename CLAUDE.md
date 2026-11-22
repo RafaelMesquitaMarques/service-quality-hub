@@ -43,6 +43,7 @@ npm run schema:sqlserver -- --apply   # MSSQL_HOST / USER / PASSWORD / DATABASE
 # character outside CP1252, the fiscal columns compute themselves, NULL and the
 # empty string collide on the revenue key. Writes inside a rolled-back
 # transaction.
+npm run views:sqlserver -- --apply    # the two views, then column-by-column compare
 npm run verify:schema-sqlserver
 
 # Verifies the one module that cannot be covered without a database: the
@@ -315,6 +316,17 @@ persisted — the formula goes through `YEAR`/`MONTH`). The revenue unique key, 
 expression index on `COALESCE(plant, '')` in PostgreSQL, becomes a persisted
 computed column, **bounded** to `nvarchar(400)` because an index key cannot be
 `nvarchar(max)`.
+
+The two **views** are rewritten, not transposed (`views-sqlserver.js`).
+`tickets_with_cost` is wrapped four times on PostgreSQL — each
+`CREATE OR REPLACE VIEW` rebuilt it around the previous one — and all of that
+says `COALESCE(NULLIF(SUM(ol.cost_approx), 0), t.cost_approx)`. The SQL Server
+version says it once, with a subquery instead of a `GROUP BY` (which would
+otherwise have to list all 46 columns). The script compares the exposed columns
+on both sides and refuses to continue if they differ; `verify-schema-sqlserver`
+then builds the **four shapes** a cost can take in **both** databases and
+checks they agree — including the `NULLIF` subtlety, where a line sum of
+exactly zero falls back to the header cost.
 
 Design notes and the endpoint inventory live in `docs/migration-azure/`.
 Target engine is **SQL Server** (see `docs/migration-azure/`). Its collation is

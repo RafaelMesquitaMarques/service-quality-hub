@@ -110,10 +110,63 @@ moteurs — PostgreSQL le faisait seul, il le fait maintenant explicitement.
 Ce n'est pas un détail de schéma : **sans la compensation, supprimer une ligne
 qui porte des photos échouerait sur la base cible, et nulle part ailleurs.**
 
+## Les vues — **FAIT le 2026-11-22**
+
+```bash
+npm run views:sqlserver             # affiche le SQL
+npm run views:sqlserver -- --apply  # l'exécute, puis compare les colonnes
+```
+
+Les vues ne se transposent pas, elles se **réécrivent**. Le corps est écrit à
+la main ; ce que le script automatise, c'est le **contrôle** — il lit la liste
+des colonnes exposées côté PostgreSQL et refuse de continuer si la version
+SQL Server n'en produit pas exactement autant. Une colonne oubliée dans une vue
+ne se voit pas : elle se traduit par un champ vide à l'écran, des mois plus
+tard.
+
+Résultat : `tickets_with_cost` 47 colonnes, `tickets_with_users` 36, des
+deux côtés.
+
+### Quatre enveloppes ramenées à une sous-requête
+
+Côté PostgreSQL, `tickets_with_cost` est enveloppée **quatre fois** : chaque
+`CREATE OR REPLACE VIEW` qui ajoutait une colonne a reconstruit la vue autour
+de la précédente. C'est de l'accident, pas du sens. Tout cela dit :
+
+```sql
+SELECT <colonnes de tickets>,
+       COALESCE(NULLIF(SUM(ol.cost_approx), 0), t.cost_approx) AS real_cost
+```
+
+La version SQL Server le dit en une fois, avec une **sous-requête** au lieu
+d'un `GROUP BY` : SQL Server exigerait sinon de citer les 46 colonnes dans le
+`GROUP BY`, là où PostgreSQL se contente de la clé primaire.
+
+### La preuve : mêmes entrées, les deux moteurs
+
+Réécrire une vue sans le prouver ne vaut rien. `verify:schema-sqlserver`
+construit les **quatre formes** que prend le coût d'une occurrence, dans les
+deux bases, et compare :
+
+| | attendu | SQL Server | PostgreSQL |
+|---|---|---|---|
+| aucune ligne | 100 | 100 | 100 |
+| lignes chiffrées (30 + 20) | 50 | 50 | 50 |
+| **somme des lignes exactement nulle** (40 − 40) | 100 | 100 | 100 |
+| lignes sans montant | 100 | 100 | 100 |
+
+La troisième est la subtilité du `NULLIF` : une somme **exactement nulle**
+retombe sur le coût de l'en-tête, ce qui n'est pas la même chose que « pas de
+lignes ». À ne pas confondre avec la règle du tableau de bord, qui vit dans
+`metrics.js` — là, une ligne chiffrée fait référence même à zéro. Les deux
+cohabitent depuis le début ; ce n'est pas à une conversion de moteur de
+trancher.
+
+`security_invoker='true'` sur `tickets_with_users` disparaît : il faisait
+s'appliquer la RLS, qui n'a plus lieu d'être.
+
 ## Ce qui reste
 
-- **Les vues** `tickets_with_cost` et `tickets_with_users` : du SQL à
-  réécrire, pas à transposer. Toutes les lectures d'occurrences en dépendent.
 - **Les données** : 20 209 lignes. Un autre script, et un autre problème —
   l'ordre des tables, les identifiants à préserver, les dates.
 - **Les politiques RLS** : elles n'ont plus lieu d'être, l'autorisation vit
