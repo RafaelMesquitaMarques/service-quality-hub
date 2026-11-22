@@ -34,6 +34,8 @@ const { ConflictError } = require('../src/errors')
 const { configurerTypesPg } = require('../src/db/knex')
 const { registryRepository } = require('../src/registries/repository')
 const registries = require('../src/registries/registries')
+const { revenueRepository } = require('../src/revenue/repository')
+const revenueService = require('../src/revenue/service')
 
 function connectionString() {
   if (process.env.DATABASE_URL) return process.env.DATABASE_URL
@@ -488,6 +490,90 @@ async function main() {
           !!(await db('departments').where({ id: ligne.id }).first('id')))
       }
     }
+
+    // ── 11. Revenus : la fonction plpgsql, portee en JavaScript ─────────────
+    //
+    // save_revenue_year ne survivra pas au passage a SQL Server. Ce bloc
+    // verifie que le portage se comporte comme elle contre la VRAIE base :
+    // remplacement integral de l annee, montants <= 0 non stockes, et surtout
+    // NULLIF(btrim(plant), '') — sans quoi l index unique, qui porte sur
+    // COALESCE(plant, ''), se heurte a lui-meme.
+    console.log('\n11. Revenus : remplacement d une annee — annule')
+    const FY_SONDE = 2099
+    try {
+      await db.transaction(async (trx) => {
+        const repo = revenueRepository(trx)
+
+        verifier('l annee sonde est vide au depart', (await repo.countYear(FY_SONDE)) === 0)
+
+        // L index unique porte sur COALESCE(plant, '') : NULL et '' sont la
+        // MEME cle. On le prouve dans un point de reprise, pour que la
+        // violation n emporte pas la transaction englobante.
+        try {
+          await trx.transaction(async (sp) => {
+            await revenueRepository(sp).insertMany([
+              { fiscal_year: FY_SONDE, fiscal_month: 1, plant: null, revenue: 1, updated_at: new Date().toISOString() },
+              { fiscal_year: FY_SONDE, fiscal_month: 1, plant: '', revenue: 2, updated_at: new Date().toISOString() },
+            ])
+          })
+          verifier('NULL et la chaine vide se heurtent a l index unique', false, 'AUCUNE erreur levee')
+        } catch (e) {
+          verifier('NULL et la chaine vide se heurtent a l index unique',
+            /unique|duplicate/i.test(e.message), e.message.slice(0, 60))
+        }
+        verifier('le point de reprise a protege la transaction englobante',
+          (await repo.countYear(FY_SONDE)) === 0)
+
+        // Le service, lui, normalise avant d ecrire.
+        const r1 = await revenueService.saveYear({
+          repo, fiscalYear: FY_SONDE,
+          entries: [
+            { fiscal_month: 1, plant: '  ', revenue: 1000 },
+            { fiscal_month: 2, plant: 'SONDE-USINE', revenue: 2000.555 },
+            { fiscal_month: 3, revenue: 0 },
+          ],
+        })
+        verifier('les montants > 0 sont ecrits', r1.inserted === 2, `${r1.inserted} ligne(s)`)
+        verifier('le montant nul est ignore, pas stocke a zero', r1.ignored === 1)
+        verifier('rien n a ete supprime : l annee etait vide', r1.deleted === 0)
+
+        const lues = await repo.findAll({ fiscalYear: FY_SONDE })
+        const nonVentile = lues.find(l => l.fiscal_month === 1)
+        verifier('la chaine vide est devenue NULL en base', nonVentile.plant === null,
+          JSON.stringify(nonVentile.plant))
+        const ventile = lues.find(l => l.fiscal_month === 2)
+        verifier('le montant est arrondi au cent', Number(ventile.revenue) === 2000.56,
+          String(ventile.revenue))
+
+        // Enregistrer a nouveau REMPLACE l annee.
+        const r2 = await revenueService.saveYear({
+          repo, fiscalYear: FY_SONDE,
+          entries: [{ fiscal_month: 7, plant: 'SONDE-USINE', revenue: 500 }],
+        })
+        verifier('le second enregistrement supprime les deux lignes precedentes', r2.deleted === 2)
+        verifier('et n en laisse qu une', (await repo.countYear(FY_SONDE)) === 1)
+
+        // Le garde-fou : une liste vide sur une annee remplie.
+        try {
+          await revenueService.saveYear({ repo, fiscalYear: FY_SONDE, entries: [] })
+          verifier('une liste vide sur une annee remplie est refusee (409)', false, 'aucune erreur levee')
+        } catch (e) {
+          verifier('une liste vide sur une annee remplie est refusee (409)',
+            e instanceof ConflictError && e.status === 409, `${e.name} ${e.status || ''}`)
+        }
+        verifier('et la ligne est toujours la', (await repo.countYear(FY_SONDE)) === 1)
+
+        const r3 = await revenueService.saveYear({
+          repo, fiscalYear: FY_SONDE, entries: [], allowEmpty: true,
+        })
+        verifier('allowEmpty efface bien l annee', r3.deleted === 1 && (await repo.countYear(FY_SONDE)) === 0)
+
+        throw new Error('__ROLLBACK_VOULU__')
+      })
+    } catch (e) { if (e.message !== '__ROLLBACK_VOULU__') throw e }
+
+    verifier('aucune ligne sonde n a survecu au rollback',
+      Number((await db('monthly_revenue').where({ fiscal_year: FY_SONDE }).count({ n: '*' }).first()).n) === 0)
 
     console.log(`\n${echecs === 0 ? 'TOUT PASSE' : echecs + ' ECHEC(S)'}`)
   } finally {

@@ -17,6 +17,7 @@ const occurrenceRoutes = require('./routes/occurrences')
 const meetingApiRoutes = require('./routes/meetings-api')
 // Les cinq referentiels, montes chacun sur son adresse (voir monterRegistres).
 const { monterRegistres } = require('./routes/registries')
+const revenueRoutes = require('./routes/revenue')
 
 const app = express()
 
@@ -41,6 +42,7 @@ app.use('/api/admin',          adminRoutes)
 app.use('/api/occurrences',    occurrenceRoutes)
 app.use('/api/meetings',       meetingApiRoutes)
 monterRegistres(app)
+app.use('/api/revenue',        revenueRoutes)
 
 // Global error handler
 app.use((err, req, res, next) => {

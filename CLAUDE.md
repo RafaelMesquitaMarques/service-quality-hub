@@ -159,6 +159,18 @@ logic with no database dependency (`npm run test:api`):
   lines). The answer is 409 with the counts, pointing at the deactivate button;
   `?force=true` overrides.
 
+- `server/src/revenue/` — the monthly revenue grid (month × plant), the
+  denominator of the dashboard's SC %. **The only slice that replaced a
+  database function**: `save_revenue_year` is plpgsql and uses
+  `jsonb_to_recordset`, neither of which survives SQL Server. Saving a year
+  **replaces** it (DELETE then INSERT, one transaction); amounts ≤ 0 are not
+  stored — that is how a cell is cleared; an empty plant becomes NULL, which
+  matters because the unique index is on
+  `(fiscal_year, fiscal_month, COALESCE(plant, ''))` — NULL and `''` are the
+  same key. Two additions over the function: saving an empty list over a
+  non-empty year needs an explicit `allowEmpty`, and two amounts for the same
+  cell answer 409 instead of failing the whole insert.
+
 Design notes and the endpoint inventory live in `docs/migration-azure/`.
 Target engine is **SQL Server** (see `docs/migration-azure/`). Its collation is
 case-insensitive but **codepage 1252, not UTF-8** — so every text column must be

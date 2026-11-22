@@ -7,6 +7,29 @@ fait réellement aujourd'hui, pas de ce qu'on aimerait qu'il fasse.
 Il complète [02-modele-autorisation.md](02-modele-autorisation.md), qui dit
 **qui** a le droit de faire quoi ; celui-ci dit **quoi** exposer.
 
+## Avancement de la phase 1 — au 2026-11-22
+
+| Tranche | État |
+|---|---|
+| Occurrences | **fait** (2026-11-19) |
+| Lignes d'occurrence | **fait** (2026-11-22) |
+| Réunions | **fait** (2026-11-22) |
+| Référentiels (5 tables) | **fait** (2026-11-22) |
+| Revenus | **fait** (2026-11-22) |
+| Rapports enregistrés | à faire |
+| Utilisateurs | à faire |
+| Tableau de bord (`/dashboard`) | à faire |
+| Photos | en attente — la destination du stockage conditionne le dessin |
+
+276 tests sans base (`npm run test:api`), plus deux scripts qui vérifient
+contre la vraie base sans rien y changer : `npm run verify:repository`
+(tout ce qui écrit se passe dans une transaction annulée) et
+`npm run verify:routes` (aucune écriture — les requêtes de modification
+envoyées sont celles qui doivent être refusées).
+
+**Le front n'appelle encore AUCUN de ces endpoints.** La bascule se fera écran
+par écran, après.
+
 ## Où vivent les appels
 
 | Emplacement | Appels | Ce qu'il couvre |
@@ -134,7 +157,49 @@ GET    /saved-reports           POST   /saved-reports
 PATCH  /saved-reports/:id       DELETE /saved-reports/:id
 ```
 
-### Revenus
+### Revenus — **FAIT le 2026-11-22**
+
+```
+GET  /api/revenue                 ?fiscal_year=2026 pour une seule année
+PUT  /api/revenue/:fiscalYear     remplace l'année entière
+```
+
+Un `PUT`, parce que la grille ne se modifie pas case par case : elle
+s'enregistre d'un bloc, et l'année est **remplacée**, pas complétée.
+
+C'est la tranche qui compte le plus pour le changement de moteur, et pas par sa
+taille : elle est la **seule à passer aujourd'hui par une fonction de base de
+données**. `save_revenue_year(p_fiscal_year, p_rows jsonb)` est écrite en
+plpgsql et s'appuie sur `jsonb_to_recordset` — ni l'un ni l'autre ne survit à
+SQL Server. La porter ici n'est donc pas un embellissement : c'est la condition
+pour que le changement de moteur reste une ligne de configuration.
+
+Les règles sont reprises telles quelles :
+
+- `DELETE` de l'année puis `INSERT`, dans la même transaction ;
+- **les montants ≤ 0 ne sont pas stockés** — c'est ainsi qu'on efface une case,
+  et un mois sans revenu ne doit pas apparaître sur la courbe du SC % ;
+- `NULLIF(btrim(plant), '')` : l'usine vide devient NULL.
+
+Cette dernière n'est pas cosmétique. L'index unique porte sur
+`(fiscal_year, fiscal_month, COALESCE(plant, ''))`, donc **NULL et la chaîne
+vide sont la même clé**. Vérifié contre la base le 2026-11-22, dans un point de
+reprise : insérer les deux côte à côte se heurte bien à l'index. Sans la
+normalisation, deux saisies qui se croient distinctes feraient échouer
+l'insertion de toute l'année.
+
+Deux ajouts par rapport à la fonction :
+
+**Un garde-fou contre l'effacement silencieux.** Enregistrer une liste vide sur
+une année qui contient des montants efface tout. C'est la façon légitime
+d'effacer une année — c'est aussi ce qui arriverait si la grille se soumettait
+avant d'avoir chargé ses données. Il faut désormais le dire : `allowEmpty`.
+
+**Le refus des doublons.** Deux montants pour le même mois et la même usine
+feraient échouer l'insertion entière sur un message de contrainte illisible ;
+la réponse est un 409 qui dit quelles lignes.
+
+#### L'inventaire d'origine
 ```
 GET    /revenue
 PUT    /revenue/:fiscalYear     remplace l'année entière, transactionnel

@@ -81,6 +81,7 @@ async function main() {
   // Meme appelant, autre prefixe : la tranche des reunions a sa racine.
   const appelReunion = (chemin, opts = {}) => appel(chemin, { ...opts, racine: RACINE + '/meetings' })
   const appelRegistre = (cle, chemin, opts = {}) => appel(chemin, { ...opts, racine: RACINE + '/' + cle })
+  const appelRevenu = (chemin, opts = {}) => appel(chemin, { ...opts, racine: RACINE + '/revenue' })
 
   try {
     console.log('1. Authentification')
@@ -249,6 +250,36 @@ async function main() {
         { role: 'admin', methode: 'PATCH', corps: {} })).status === 404)
     verifier('entree inconnue en suppression : 404',
       (await appelRegistre('brands', '/' + UUID_RIEN, { role: 'admin', methode: 'DELETE' })).status === 404)
+
+    console.log('\n9. Revenus')
+    //
+    // AUCUNE ecriture. Les deux PUT envoyes sont refuses AVANT la moindre
+    // requete : l un porte une annee hors bornes, l autre un mois impossible.
+    // Un PUT valide remplacerait l annee entiere — ce n est pas quelque chose
+    // qu on essaie contre la production.
+    const revenus = await appelRevenu('/', { role: 'viewer' })
+    verifier('un viewer lit les revenus : 200', revenus.status === 200, `${revenus.data?.total} ligne(s)`)
+
+    const uneAnnee = (revenus.data?.entries || [])[0]?.fiscal_year
+    if (uneAnnee) {
+      const filtre = await appelRevenu('/?fiscal_year=' + uneAnnee, { role: 'cpm' })
+      verifier('le filtre par annee fiscale est applique',
+        filtre.status === 200 && (filtre.data?.entries || []).every(e => e.fiscal_year === uneAnnee),
+        `FY${uneAnnee} : ${filtre.data?.total} ligne(s)`)
+    }
+
+    verifier('un viewer n enregistre pas les revenus : 403',
+      (await appelRevenu('/2099', { role: 'viewer', methode: 'PUT', corps: { entries: [] } })).status === 403)
+    verifier('un cpm non plus — les revenus sont reserves aux admins et managers : 403',
+      (await appelRevenu('/2099', { role: 'cpm', methode: 'PUT', corps: { entries: [] } })).status === 403)
+
+    verifier('une annee hors bornes est refusee : 400',
+      (await appelRevenu('/99', { role: 'manager', methode: 'PUT', corps: { entries: [] } })).status === 400)
+    verifier('un mois impossible est refuse : 400',
+      (await appelRevenu('/2099', {
+        role: 'manager', methode: 'PUT',
+        corps: { entries: [{ fiscal_month: 99, revenue: 1 }] },
+      })).status === 400)
 
     console.log(`\n${echecs === 0 ? 'TOUT PASSE' : echecs + ' ECHEC(S)'}`)
   } finally {
