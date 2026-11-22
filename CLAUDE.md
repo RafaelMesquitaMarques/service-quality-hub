@@ -94,7 +94,15 @@ logic with no database dependency (`npm run test:api`):
   **at route definition**, so the server fails to boot rather than misbehave.
 - `server/src/occurrences/history.js` — the audit-trail diff, ported from the
   browser so the log stops being written by the audited party.
-- `server/src/db/knex.js` — `DB_CLIENT` picks the dialect (`pg` today).
+- `server/src/db/knex.js` — `DB_CLIENT` picks the dialect (`pg` today). It
+  also forces `date` columns to come back as **`YYYY-MM-DD` strings**: the
+  `pg` driver otherwise returns a `Date` at **local** midnight, which JSON
+  serialisation turns into a UTC instant — the date shifts by a day depending
+  on the server's timezone. Same trap the browser already paid for in
+  `client/src/utils/date.js`. A string is also exactly what PostgREST returns
+  today, so the front sees no difference at the switch.
+- `server/src/errors.js` — `NotFoundError` (404), `ValidationError` (400),
+  `ConflictError` (409), shared so that `instanceof` stays true across slices.
 - `server/src/occurrences/service.js` — the transactional update: snapshot,
   write and audit entry in one unit of work. Rejects `created_by` from the
   payload (the authorization rule says "the creator may edit their own", so
@@ -128,6 +136,16 @@ logic with no database dependency (`npm run test:api`):
   `ON DELETE SET NULL` — deleting a line keeps its photos, which fall back to
   the occurrence, so there is nothing to erase from storage. Not covered:
   `forUpdate` under concurrency.
+
+- `server/src/meetings/` — the quality meetings: the meeting, its agenda
+  (`meeting_tickets`) and its follow-up actions. Three separate authorization
+  rules: creating or editing a meeting is for **supervisors**, the agenda and
+  the actions are for **everyone but the viewer**. A duplicate meeting date
+  answers 409 (UNIQUE constraint), and re-adding an occurrence already on the
+  agenda is idempotent. `GET /api/meetings/:id` returns the meeting, its
+  agenda and its actions in one request, where the screen makes three. Mounted
+  at `/api/meetings`; the old service-key module moved to
+  `/api/legacy/meetings` — nothing calls it, the browser talks to Supabase.
 
 Design notes and the endpoint inventory live in `docs/migration-azure/`.
 Target engine is **SQL Server** (see `docs/migration-azure/`). Its collation is

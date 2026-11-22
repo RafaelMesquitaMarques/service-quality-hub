@@ -5,6 +5,10 @@ import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
 import db from '../knex.js'
 import knexFactory from 'knex'
+import { createRequire } from 'node:module'
+
+// Pour inspecter le décodeur réellement pose sur le pilote pg.
+const require_ = createRequire(import.meta.url)
 
 const { buildConfig, DIALECTS } = db
 const URL = 'postgresql://user:motdepasse@exemple.invalid:5432/base'
@@ -97,5 +101,28 @@ describe('portabilité du dialecte', () => {
     assert.match(natif.sql, /\$1/)
     assert.deepEqual(natif.bindings, [mechant])
     assert.doesNotMatch(natif.sql, /DROP TABLE/)
+  })
+})
+
+describe('colonnes DATE', () => {
+  test('une colonne date revient en chaine, jamais en objet Date', () => {
+    // Par defaut le pilote pg rend une colonne `date` en objet Date a minuit
+    // LOCAL. Serialise en JSON, ce minuit local redevient un instant UTC :
+    // selon le fuseau du serveur, la date envoyee au navigateur recule d un
+    // jour. C est le bogue des dates a J-1, que le client a deja paye une fois.
+    //
+    // Constate le 2026-11-22 contre la vraie base : meeting_date valant
+    // 2099-12-31 revenait en « Thu Dec 31 2099 00:00:00 GMT-0500 ».
+    assert.equal(db.configurerTypesPg(), true)
+
+    const decodeur = require_('pg').types.getTypeParser(db.OID_DATE)
+    assert.equal(decodeur('2099-12-31'), '2099-12-31')
+    assert.equal(typeof decodeur('2026-11-22'), 'string')
+  })
+
+  test('poser le decodeur deux fois est sans effet', () => {
+    db.configurerTypesPg()
+    db.configurerTypesPg()
+    assert.equal(require_('pg').types.getTypeParser(db.OID_DATE)('2026-11-22'), '2026-11-22')
   })
 })

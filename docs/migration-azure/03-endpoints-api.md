@@ -147,12 +147,62 @@ PATCH|DELETE  .../:id
 ```
 
 ### Réunions
+**FAIT le 2026-11-22.**
+
 ```
-GET|POST /meetings        PATCH|DELETE /meetings/:id
-GET|PUT  /meetings/:id/occurrences      (table meeting_tickets)
-GET|POST /meetings/:id/actions
-PATCH|DELETE /actions/:id
+GET    /meetings                                 liste paginée
+POST   /meetings                                 409 si la date est déjà prise
+GET    /meetings/:id                             réunion + ordre du jour + actions
+PATCH  /meetings/:id                             les notes, presque toujours
+DELETE /meetings/:id                             cascade vers liens et actions
+
+GET    /meetings/:id/occurrences
+POST   /meetings/:id/occurrences                 idempotent
+DELETE /meetings/:id/occurrences/:occurrenceId
+
+GET    /meetings/:id/actions
+POST   /meetings/:id/actions
+PATCH  /meetings/:id/actions/:actionId
+DELETE /meetings/:id/actions/:actionId
 ```
+
+`GET /meetings/:id` rend la réunion, son ordre du jour et ses actions en **une**
+requête, là où l'écran en fait trois qui peuvent arriver dans le désordre.
+
+Ce module est le premier à **remplacer** un module existant plutôt qu'à ouvrir
+une adresse neuve : l'ancien `routes/meetings.js` passait par la clé de
+service, hors RLS, et n'était appelé par personne — aucun appel du navigateur ne
+vise le serveur Express, `VITE_API_URL` n'est utilisé nulle part. Il garde son
+nom et reste monté sous `/api/legacy/meetings` le temps de la bascule.
+
+Trois autorisations distinctes, reprises telles quelles : créer ou modifier une
+réunion est réservé aux **encadrants** ; l'ordre du jour et les actions sont
+ouverts à **tout sauf le viewer**.
+
+Ce que la couche change ici n'est pas de réparer le bogue des notes — il l'est
+depuis le 2026-11-19 — mais de déplacer le contrôle. Exiger qu'une écriture ait
+touché une ligne cesse d'être une discipline que chaque écran doit se rappeler
+d'appliquer : c'est une propriété du service, donc le prochain écran l'hérite.
+
+Deux refus qui étaient des 500 deviennent des réponses : une **date déjà prise**
+(contrainte UNIQUE sur `meeting_date`) répond 409, et réinscrire une occurrence
+déjà à l'ordre du jour est **idempotent** — un double clic n'est pas une erreur
+de l'utilisateur.
+
+#### Trouvé en vérifiant : les colonnes DATE revenaient décalées
+
+Le pilote `pg` convertit par défaut une colonne `date` en objet `Date` à
+minuit **local**. Sérialisé en JSON, ce minuit local redevient un instant UTC :
+selon le fuseau du serveur, la date envoyée au navigateur **recule d'un jour**.
+Constaté le 2026-11-22 contre la vraie base — `meeting_date` valant
+`2099-12-31` revenait en `Thu Dec 31 2099 00:00:00 GMT-0500`.
+
+C'est le bogue des dates à J-1 que le client a déjà payé une fois, d'où
+`client/src/utils/date.js` et sa règle « une colonne DATE ne passe jamais par
+`new Date` ». Le serveur n'avait aucune raison de le repayer :
+`db/knex.js` décode désormais le type `date` en **chaîne AAAA-MM-JJ**, ce qui
+est aussi exactement ce que renvoie PostgREST aujourd'hui — le navigateur ne
+verra donc aucune différence à la bascule.
 
 ### Administration
 ```

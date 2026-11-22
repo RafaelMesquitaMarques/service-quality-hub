@@ -14,6 +14,7 @@ const adminRoutes   = require('./routes/admin')
 // Nouvelle couche API : policy + service + repository, via Knex.
 // Cohabite avec ticketRoutes, qui passe encore par la clé de service.
 const occurrenceRoutes = require('./routes/occurrences')
+const meetingApiRoutes = require('./routes/meetings-api')
 
 const app = express()
 
@@ -29,10 +30,14 @@ app.get('/health', (req, res) => res.json({ status: 'ok', env: process.env.NODE_
 app.use('/api/auth',           authRoutes)
 app.use('/api/tickets',        ticketRoutes)
 app.use('/api/tickets/:ticketId/photos', photoRoutes)
-app.use('/api/meetings',       meetingRoutes)
+// L'ancien module des réunions : clé de service, hors RLS, appelé par
+// personne. Déplacé sous /api/legacy pour laisser /api/meetings à la couche
+// API, qui le remplace. Conservé le temps de la bascule.
+app.use('/api/legacy/meetings', meetingRoutes)
 app.use('/api/import',         importRoutes)
 app.use('/api/admin',          adminRoutes)
 app.use('/api/occurrences',    occurrenceRoutes)
+app.use('/api/meetings',       meetingApiRoutes)
 
 // Global error handler
 app.use((err, req, res, next) => {

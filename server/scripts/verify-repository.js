@@ -26,6 +26,12 @@ const {
   updateOccurrence, createOccurrence, deleteOccurrence, NotFoundError,
 } = require('../src/occurrences/service')
 const { createLine, updateLine, deleteLine } = require('../src/occurrences/lines')
+const { meetingRepository } = require('../src/meetings/repository')
+const meetingService = require('../src/meetings/service')
+const { ConflictError } = require('../src/errors')
+// Ce script construit son instance Knex lui-meme, donc getKnex() ne passe pas
+// par la : il faut poser le decodeur des colonnes DATE a la main.
+const { configurerTypesPg } = require('../src/db/knex')
 
 function connectionString() {
   if (process.env.DATABASE_URL) return process.env.DATABASE_URL
@@ -51,6 +57,7 @@ function verifier(nom, ok, detail = '') {
 }
 
 async function main() {
+  configurerTypesPg()
   const db = knexFactory({ client: 'pg', connection: connectionString(), pool: { min: 0, max: 3 } })
   try {
     const cible = await db('tickets').orderBy('updated_at', 'desc')
@@ -313,6 +320,99 @@ async function main() {
       verifier('la ligne elle-même est toujours là',
         !!(await db('occurrence_lines').where({ id: ligneAvecPhotos.line_id }).first('id')))
     }
+
+    // ── 9. Réunions : le cycle complet, annulé ──────────────────────────────
+    //
+    // C'est la tranche où la regle « zero ligne touchee n'est pas un succes »
+    // s'est verifiee le plus durement : `meetings` n'a jamais porte de
+    // politique UPDATE, et pendant six mois l'ecran annoncait « enregistre »
+    // sans que rien ne le soit.
+    console.log('\n9. Reunions : notes, ordre du jour, actions — annules')
+    const DATE_SONDE = '2099-12-31'
+    try {
+      await db.transaction(async (trx) => {
+        const repo = meetingRepository(trx)
+
+        const { meeting } = await meetingService.createMeeting({
+          repo, user: { id: null },
+          payload: { meeting_date: DATE_SONDE, notes: '' },
+        })
+        verifier('la reunion est creee avec un identifiant', !!meeting && !!meeting.id)
+        verifier('la date DATE revient telle quelle, sans decalage',
+          String(meeting.meeting_date).slice(0, 10) === DATE_SONDE,
+          String(meeting.meeting_date))
+        verifier('le type par defaut est pose par le service', meeting.type === 'quality_review')
+
+        // Contrainte UNIQUE sur meeting_date.
+        try {
+          await meetingService.createMeeting({
+            repo, user: { id: null }, payload: { meeting_date: DATE_SONDE },
+          })
+          verifier('une seconde reunion a la meme date est un 409', false, 'aucune erreur levee')
+        } catch (e) {
+          verifier('une seconde reunion a la meme date est un 409',
+            e instanceof ConflictError && e.status === 409, `${e.name} ${e.status || ''}`)
+        }
+
+        // LE point de la tranche : les notes s'enregistrent vraiment.
+        const r = await meetingService.updateMeeting({
+          repo, id: meeting.id, user: { id: null },
+          patch: { notes: 'Compte rendu ' + SONDE },
+        })
+        verifier('les notes sont REELLEMENT ecrites', r.meeting.notes === 'Compte rendu ' + SONDE)
+        verifier('updated_at est pose', r.meeting.updated_at != null)
+        const relu = await trx('meetings').where({ id: meeting.id }).first('notes')
+        verifier('et relues depuis la base dans la transaction',
+          relu.notes === 'Compte rendu ' + SONDE)
+
+        verifier('update sur un identifiant absent renvoie null',
+          (await repo.update(UUID_ABSENT, { notes: 'x' })) === null)
+
+        // Ordre du jour : une vraie occurrence, inscrite puis reinscrite.
+        const occ = await trx('tickets').first('id', 'occurrence_no')
+        const a1 = await meetingService.addOccurrence({ repo, meetingId: meeting.id, occurrenceId: occ.id })
+        verifier('l occurrence est inscrite a l ordre du jour', a1.created === true, `n° ${occ.occurrence_no}`)
+        const a2 = await meetingService.addOccurrence({ repo, meetingId: meeting.id, occurrenceId: occ.id })
+        verifier('la reinscrire est idempotent, pas une violation de contrainte', a2.created === false)
+
+        const odj = await repo.findOccurrences(meeting.id)
+        verifier('l ordre du jour se lit par la vue, avec le cout calcule',
+          odj.length === 1 && 'cost_approx' in odj[0], Object.keys(odj[0] || {}).length + ' colonnes')
+
+        // Actions de suivi.
+        const { action } = await meetingService.addAction({
+          repo, meetingId: meeting.id,
+          payload: { text: 'Action ' + SONDE, due: '2099-12-31' },
+        })
+        verifier('l action est creee avec le statut todo', action.status === 'todo')
+        verifier('l echeance DATE revient telle quelle',
+          String(action.due).slice(0, 10) === '2099-12-31', String(action.due))
+
+        const maj = await meetingService.updateAction({
+          repo, id: action.id, meetingId: meeting.id, patch: { status: 'done' },
+        })
+        verifier('le statut de l action est ecrit', maj.action.status === 'done')
+
+        // Suppression : la base cascade vers les actions et les liens.
+        const cpt = async (table) =>
+          Number((await trx(table).where({ meeting_id: meeting.id }).count({ n: '*' }).first()).n)
+        verifier('avant suppression : 1 lien et 1 action',
+          (await cpt('meeting_tickets')) === 1 && (await cpt('meeting_actions')) === 1)
+
+        await meetingService.deleteMeeting({ repo, id: meeting.id })
+        verifier('la base a cascade vers les liens', (await cpt('meeting_tickets')) === 0)
+        verifier('la base a cascade vers les actions', (await cpt('meeting_actions')) === 0)
+        verifier('l occurrence elle-meme n est pas touchee',
+          !!(await trx('tickets').where({ id: occ.id }).first('id')))
+
+        throw new Error('__ROLLBACK_VOULU__')
+      })
+    } catch (e) { if (e.message !== '__ROLLBACK_VOULU__') throw e }
+
+    verifier('aucune reunion sonde n a survecu au rollback',
+      Number((await db('meetings').where({ meeting_date: DATE_SONDE }).count({ n: '*' }).first()).n) === 0)
+    verifier('aucune action sonde n a survecu au rollback',
+      Number((await db('meeting_actions').where('text', 'like', 'Action ' + SONDE + '%').count({ n: '*' }).first()).n) === 0)
 
     console.log(`\n${echecs === 0 ? 'TOUT PASSE' : echecs + ' ECHEC(S)'}`)
   } finally {

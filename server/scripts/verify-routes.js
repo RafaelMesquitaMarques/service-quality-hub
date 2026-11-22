@@ -61,21 +61,25 @@ async function main() {
 
   const serveur = app.listen(0)
   await new Promise(r => serveur.once('listening', r))
-  const BASE = `http://127.0.0.1:${serveur.address().port}/api/occurrences`
+  const RACINE = `http://127.0.0.1:${serveur.address().port}/api`
+  const BASE = RACINE + '/occurrences'
   console.log(`Application en écoute sur le port ${serveur.address().port}\n`)
 
-  const appel = async (chemin, { role, methode = 'GET', corps, token } = {}) => {
+  const appel = async (chemin, { role, methode = 'GET', corps, token, racine } = {}) => {
     const h = {}
     const t = token !== undefined ? token : (role ? jeton(role) : null)
     if (t) h.Authorization = 'Bearer ' + t
     if (corps) h['Content-Type'] = 'application/json'
-    const r = await fetch(BASE + chemin, {
+    const r = await fetch((racine || BASE) + chemin, {
       method: methode, headers: h, body: corps ? JSON.stringify(corps) : undefined,
     })
     let data = null
     try { data = await r.json() } catch {}
     return { status: r.status, data }
   }
+
+  // Meme appelant, autre prefixe : la tranche des reunions a sa racine.
+  const appelReunion = (chemin, opts = {}) => appel(chemin, { ...opts, racine: RACINE + '/meetings' })
 
   try {
     console.log('1. Authentification')
@@ -156,6 +160,57 @@ async function main() {
       verifier('ligne appartenant à une autre occurrence : 404',
         (await appel(`/${UUID_RIEN}/lines/${uneLigne.id}`,
           { role: 'admin', methode: 'PATCH', corps: {} })).status === 404)
+    }
+
+    console.log('\n7. Reunions')
+    //
+    // AUCUNE ecriture. Le seul PATCH qui atteint le service porte un corps
+    // VIDE : le service renvoie alors l etat courant sans rien ecrire. Il
+    // prouve que le chemin complet fonctionne — c est celui qui n enregistrait
+    // rien pendant six mois — sans toucher aux donnees.
+    const uneReunion = await db('meetings').orderBy('meeting_date', 'desc').first('id', 'notes')
+
+    if (!uneReunion) {
+      console.log('  (aucune reunion en base — bloc saute)')
+    } else {
+      const liste = await appelReunion('/?limit=5', { role: 'viewer' })
+      verifier('un viewer lit la liste des reunions : 200', liste.status === 200,
+        `total ${liste.data?.total}`)
+
+      const detail = await appelReunion('/' + uneReunion.id, { role: 'viewer' })
+      verifier('le detail rend la reunion, son ordre du jour et ses actions',
+        detail.status === 200 && !!detail.data?.meeting
+          && Array.isArray(detail.data?.occurrences) && Array.isArray(detail.data?.actions),
+        `${detail.data?.occurrences?.length} occurrence(s), ${detail.data?.actions?.length} action(s)`)
+      verifier('la date revient en AAAA-MM-JJ, pas en horodatage',
+        /^\d{4}-\d{2}-\d{2}$/.test(String(detail.data?.meeting?.meeting_date)),
+        String(detail.data?.meeting?.meeting_date))
+
+      verifier('reunion inconnue : 404',
+        (await appelReunion('/' + UUID_RIEN, { role: 'admin' })).status === 404)
+
+      verifier('un viewer ne cree pas de reunion : 403',
+        (await appelReunion('/', { role: 'viewer', methode: 'POST', corps: {} })).status === 403)
+      verifier('un cpm non plus — creer une reunion est reserve aux encadrants : 403',
+        (await appelReunion('/', { role: 'cpm', methode: 'POST', corps: {} })).status === 403)
+      verifier('un viewer ne modifie pas une reunion : 403',
+        (await appelReunion('/' + uneReunion.id, { role: 'viewer', methode: 'PATCH', corps: {} })).status === 403)
+      verifier('un viewer n inscrit pas d occurrence a l ordre du jour : 403',
+        (await appelReunion(`/${uneReunion.id}/occurrences`,
+          { role: 'viewer', methode: 'POST', corps: {} })).status === 403)
+      verifier('un viewer ne cree pas d action : 403',
+        (await appelReunion(`/${uneReunion.id}/actions`,
+          { role: 'viewer', methode: 'POST', corps: {} })).status === 403)
+
+      // Le chemin complet, sans ecriture.
+      const vide = await appelReunion('/' + uneReunion.id, { role: 'admin', methode: 'PATCH', corps: {} })
+      verifier('un manager atteint la reunion de bout en bout : 200',
+        vide.status === 200 && vide.data?.meeting?.id === uneReunion.id)
+      const apres = await db('meetings').where({ id: uneReunion.id }).first('notes')
+      verifier('et rien n a ete ecrit', apres.notes === uneReunion.notes)
+
+      verifier('reunion inconnue en modification : 404',
+        (await appelReunion('/' + UUID_RIEN, { role: 'admin', methode: 'PATCH', corps: {} })).status === 404)
     }
 
     console.log(`\n${echecs === 0 ? 'TOUT PASSE' : echecs + ' ECHEC(S)'}`)

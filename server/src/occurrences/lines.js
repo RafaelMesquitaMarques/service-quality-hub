@@ -21,15 +21,7 @@
 //      par le navigateur, après coup, avec un try/catch qui avalait l'échec.
 
 const { diffRows, lineEventRow } = require('./history')
-const { NotFoundError } = require('./service')
-
-class ValidationError extends Error {
-  constructor(message) {
-    super(message)
-    this.name = 'ValidationError'
-    this.status = 400
-  }
-}
+const { NotFoundError, ValidationError } = require('../errors')
 
 // Champs qu'une requête ne peut jamais fixer sur une ligne.
 //
@@ -170,11 +162,11 @@ async function syncOccurrenceTitle({ repo, occurrenceId, now = () => new Date().
   const entete = await repo.findById(occurrenceId)
   // L'en-tête est verrouillé par findById et la ligne vient d'être écrite dans
   // cette transaction : son absence ici n'est pas un cas ordinaire.
-  if (!entete) throw new NotFoundError()
+  if (!entete) throw new NotFoundError('Occurrence introuvable')
   if (entete.quality_issue === titre) return null
 
   const maj = await repo.update(occurrenceId, { quality_issue: titre, updated_at: now() })
-  if (!maj) throw new NotFoundError()
+  if (!maj) throw new NotFoundError('Occurrence introuvable')
   return titre
 }
 
@@ -190,7 +182,7 @@ async function syncOccurrenceTitle({ repo, occurrenceId, now = () => new Date().
  */
 async function createLine({ repo, occurrenceId, payload, user, now = () => new Date().toISOString() }) {
   const occurrence = await repo.findById(occurrenceId)
-  if (!occurrence) throw new NotFoundError()
+  if (!occurrence) throw new NotFoundError('Occurrence introuvable')
 
   const { clean, rejected } = sanitizeLine(payload)
   const normalise = normalizeLine(clean)

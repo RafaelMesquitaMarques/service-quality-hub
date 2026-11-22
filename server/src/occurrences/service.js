@@ -12,14 +12,8 @@
 // soit rien.
 
 const { diffRows } = require('./history')
-
-class NotFoundError extends Error {
-  constructor(message = 'Occurrence introuvable') {
-    super(message)
-    this.name = 'NotFoundError'
-    this.status = 404
-  }
-}
+// Erreurs partagées : un instanceof doit rester vrai d'une tranche à l'autre.
+const { NotFoundError } = require('../errors')
 
 // Champs qu'une requête ne peut jamais fixer, quoi qu'elle envoie.
 //
@@ -68,7 +62,7 @@ function sanitizePatch(patch) {
  */
 async function updateOccurrence({ repo, id, patch, user, now = () => new Date().toISOString() }) {
   const before = await repo.findById(id)
-  if (!before) throw new NotFoundError()
+  if (!before) throw new NotFoundError('Occurrence introuvable')
 
   const { clean, rejected } = sanitizePatch(patch)
 
@@ -83,7 +77,7 @@ async function updateOccurrence({ repo, id, patch, user, now = () => new Date().
   // Zéro ligne touchée alors que la lecture avait réussi : la ligne a disparu
   // entre-temps, ou une règle de base a refusé l'écriture sans lever d'erreur.
   // Dans les deux cas c'est 404, jamais un succès silencieux.
-  if (!updated) throw new NotFoundError()
+  if (!updated) throw new NotFoundError('Occurrence introuvable')
 
   // L'historique se calcule sur ce qui a été DEMANDÉ, pas sur la ligne
   // renvoyée : sinon les champs recalculés par un déclencheur apparaîtraient
@@ -167,7 +161,7 @@ async function createOccurrence({ repo, header, lines = [], user, now = () => ne
 async function deleteOccurrence({ repo, id }) {
   const storagePaths = await repo.findPhotoPaths(id)
   const occurrence = await repo.deleteOccurrence(id)
-  if (!occurrence) throw new NotFoundError()
+  if (!occurrence) throw new NotFoundError('Occurrence introuvable')
   return { occurrence, storagePaths }
 }
 

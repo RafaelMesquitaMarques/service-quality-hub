@@ -19,6 +19,39 @@ const DIALECTS = {
   mssql: { driver: 'tedious', defaultPort: 1433 },
 }
 
+// Identifiant du type `date` dans PostgreSQL.
+const OID_DATE = 1082
+
+/**
+ * Fait revenir les colonnes DATE en CHAÎNE, jamais en objet Date.
+ *
+ * Par défaut le pilote `pg` convertit une colonne `date` en objet Date à
+ * minuit LOCAL. Sérialisé en JSON, ce minuit local redevient un instant UTC :
+ * selon le fuseau du serveur, la date envoyée au navigateur recule d'un jour.
+ * C'est le bogue des dates à J-1, que le client a déjà payé une fois — d'où
+ * `client/src/utils/date.js` et sa règle « une colonne DATE ne passe jamais
+ * par new Date ». Le serveur n'avait aucune raison de le repayer.
+ *
+ * Constaté le 2026-11-22 contre la vraie base : `meeting_date` valant
+ * 2099-12-31 revenait en « Thu Dec 31 2099 00:00:00 GMT-0500 ».
+ *
+ * Une colonne `date` n'a ni heure ni fuseau ; la chaîne AAAA-MM-JJ est sa
+ * seule représentation fidèle. C'est aussi, exactement, ce que renvoie
+ * PostgREST aujourd'hui : le navigateur ne verra donc aucune différence à la
+ * bascule.
+ *
+ * Idempotent, et sans effet si le pilote `pg` n'est pas installé — ce qui
+ * sera le cas le jour où DB_CLIENT vaudra mssql.
+ */
+function configurerTypesPg() {
+  try {
+    require('pg').types.setTypeParser(OID_DATE, (valeur) => valeur)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /**
  * Construit la configuration Knex à partir de l'environnement.
  * Pur : ne lit rien d'autre, n'ouvre aucune connexion.
@@ -60,7 +93,11 @@ let instance = null
 
 /** Instance partagée, créée au premier appel seulement. */
 function getKnex(env = process.env) {
-  if (!instance) instance = knexFactory(buildConfig(env))
+  if (!instance) {
+    const config = buildConfig(env)
+    if (config.client === 'pg') configurerTypesPg()
+    instance = knexFactory(config)
+  }
   return instance
 }
 
@@ -72,4 +109,4 @@ async function closeKnex() {
   }
 }
 
-module.exports = { buildConfig, getKnex, closeKnex, DIALECTS }
+module.exports = { buildConfig, getKnex, closeKnex, configurerTypesPg, DIALECTS, OID_DATE }
