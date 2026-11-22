@@ -44,6 +44,7 @@ npm run schema:sqlserver -- --apply   # MSSQL_HOST / USER / PASSWORD / DATABASE
 # empty string collide on the revenue key. Writes inside a rolled-back
 # transaction.
 npm run views:sqlserver -- --apply    # the two views, then column-by-column compare
+npm run load:sqlserver -- --truncate  # the data, in FK order, 45 rows per batch
 npm run verify:schema-sqlserver
 
 # Verifies the one module that cannot be covered without a database: the
@@ -327,6 +328,19 @@ on both sides and refuses to continue if they differ; `verify-schema-sqlserver`
 then builds the **four shapes** a cost can take in **both** databases and
 checks they agree — including the `NULLIF` subtlety, where a line sum of
 exactly zero falls back to the header cost.
+
+**SQL Server renders `uniqueidentifier` in UPPERCASE**, PostgreSQL in
+lowercase — and every authorization rule compares those ids **as strings**.
+`record.created_by === user.id` would simply never match, so the creator of an
+occurrence could no longer edit it and nothing would say why. `db/knex.js`
+lowercases uuid-shaped values coming back from mssql, at the same boundary that
+decodes DATE columns. One rule, one place.
+
+The data load (`load-sqlserver.js`) goes in **foreign-key order**, excludes
+**computed columns** (writing them is an error), batches at **45 rows** because
+SQL Server caps at 2100 parameters per statement, and turns `jsonb` back into
+text. 20 354 rows, then compared row by row — including the fiscal columns
+SQL Server **recomputes** against the ones PostgreSQL **stored**.
 
 Design notes and the endpoint inventory live in `docs/migration-azure/`.
 Target engine is **SQL Server** (see `docs/migration-azure/`). Its collation is

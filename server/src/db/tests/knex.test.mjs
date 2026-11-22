@@ -126,3 +126,41 @@ describe('colonnes DATE', () => {
     assert.equal(require_('pg').types.getTypeParser(db.OID_DATE)('2026-11-22'), '2026-11-22')
   })
 })
+
+describe('casse des identifiants', () => {
+  const MAJ = '06D72916-F75B-4941-83B8-0523A087C287'
+  const min = MAJ.toLowerCase()
+
+  test('SQL Server rend les uuid en MAJUSCULES, on les ramene en minuscules', () => {
+    // Sans cela, `record.created_by === user.id` serait FAUX sur SQL Server :
+    // l identifiant du compte vient du jeton (minuscules), celui de la ligne
+    // de la base (majuscules). Le createur d une occurrence ne pourrait plus
+    // la modifier, et rien ne le dirait.
+    assert.equal(db.normaliserUuids(MAJ), min)
+  })
+
+  test('les objets et les tableaux sont parcourus', () => {
+    assert.deepEqual(db.normaliserUuids({ id: MAJ, n: 3 }), { id: min, n: 3 })
+    assert.deepEqual(db.normaliserUuids([{ id: MAJ }]), [{ id: min }])
+    assert.deepEqual(db.normaliserUuids({ a: { b: [MAJ] } }), { a: { b: [min] } })
+  })
+
+  test('ce qui n est pas un uuid n est pas touche', () => {
+    assert.equal(db.normaliserUuids('PORTE RAYEE'), 'PORTE RAYEE')
+    assert.equal(db.normaliserUuids('2026-11-22'), '2026-11-22')
+    assert.equal(db.normaliserUuids(42), 42)
+    assert.equal(db.normaliserUuids(null), null)
+  })
+
+  test('les dates restent des dates', () => {
+    const d = new Date('2026-11-22T00:00:00Z')
+    assert.equal(db.normaliserUuids(d), d)
+  })
+
+  test('le traitement n est pose QUE sur mssql', () => {
+    const pg = buildConfig({ DATABASE_URL: URL })
+    const ms = buildConfig({ DATABASE_URL: URL, DB_CLIENT: 'mssql' })
+    assert.equal('postProcessResponse' in pg, false)
+    assert.equal(typeof ms.postProcessResponse, 'function')
+  })
+})

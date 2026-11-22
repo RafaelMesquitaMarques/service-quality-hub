@@ -15,7 +15,7 @@
 const fs = require('fs')
 const path = require('path')
 const knexFactory = require('knex')
-const { configurerTypesPg } = require('../src/db/knex')
+const { configurerTypesPg, normaliserUuids } = require('../src/db/knex')
 
 function cible() {
   const manquants = ['MSSQL_HOST', 'MSSQL_USER', 'MSSQL_PASSWORD', 'MSSQL_DATABASE']
@@ -38,6 +38,8 @@ function cible() {
       },
     },
     pool: { min: 0, max: 3 },
+    // SQL Server rend les uuid en majuscules — voir normaliserUuids.
+    postProcessResponse: normaliserUuids,
   })
 }
 
@@ -228,6 +230,110 @@ async function main() {
         }
       } finally {
         await pg.destroy()
+      }
+    }
+
+    // ── 9. Les données chargées, comparées LIGNE À LIGNE ───────────────────
+    //
+    // Compter les lignes ne prouve rien sur leur contenu. Ici on compare les
+    // deux bases occurrence par occurrence, sur les trois choses qui peuvent
+    // avoir bougé en chemin : les colonnes fiscales (que SQL Server RECALCULE
+    // au lieu de les recevoir), le coût rendu par la vue, et les caractères.
+    const pg2 = source()
+    if (!pg2) {
+      console.log('\n9. (pas de DATABASE_URL — comparaison des données sautée)')
+    } else {
+      try {
+        const chargees = Number((await db('tickets').count({ n: '*' }).first()).n)
+        if (chargees === 0) {
+          console.log('\n9. (aucune donnée chargée — comparaison sautée)')
+        } else {
+          console.log(`\n9. Données : ${chargees} occurrences comparées des deux côtés`)
+
+          // ── Les colonnes fiscales : calculées ici, reçues là-bas ──────────
+          //
+          // Le contrôle le plus parlant du lot. PostgreSQL les STOCKE (un
+          // déclencheur les a écrites) ; SQL Server les CALCULE à partir de la
+          // seule date. S'ils tombent d'accord sur 2574 lignes réelles, la
+          // formule est juste — pas seulement sur trois cas choisis.
+          const colsFiscales = ['id', 'date_yyyy_mm', 'fiscal_year', 'fiscal_month']
+          const sourceFiscal = new Map(
+            (await pg2('tickets').select(colsFiscales)).map(r => [r.id, r]))
+          const cibleFiscal = await db('tickets').select(colsFiscales)
+
+          let ecarts = []
+          for (const c of cibleFiscal) {
+            const s = sourceFiscal.get(c.id)
+            if (!s) { ecarts.push(`${c.id} absente de la source`); continue }
+            const memeYm = String(s.date_yyyy_mm || '').trim() === String(c.date_yyyy_mm || '').trim()
+            if (!memeYm || s.fiscal_year !== c.fiscal_year || s.fiscal_month !== c.fiscal_month) {
+              ecarts.push(`${c.id} : ${s.date_yyyy_mm}/${s.fiscal_year}/${s.fiscal_month} ≠ ` +
+                `${c.date_yyyy_mm}/${c.fiscal_year}/${c.fiscal_month}`)
+            }
+          }
+          verifier('les colonnes fiscales recalculées valent les stockées',
+            ecarts.length === 0, ecarts.length ? ecarts.slice(0, 3).join(' | ') : `${cibleFiscal.length} lignes`)
+
+          // ── La date elle-même n'a pas glissé ──────────────────────────────
+          const sourceDates = new Map(
+            (await pg2('tickets').whereNotNull('issue_reception_date')
+              .select('id', 'issue_reception_date')).map(r => [r.id, String(r.issue_reception_date).slice(0, 10)]))
+          const cibleDates = await db('tickets').whereNotNull('issue_reception_date')
+            .select('id', 'issue_reception_date')
+          const datesEcart = cibleDates.filter(c => {
+            const s = sourceDates.get(c.id)
+            const v = c.issue_reception_date instanceof Date
+              ? c.issue_reception_date.toISOString().slice(0, 10)
+              : String(c.issue_reception_date).slice(0, 10)
+            return s && s !== v
+          })
+          verifier('aucune date de réception n a glissé d un jour',
+            datesEcart.length === 0, `${cibleDates.length} dates`)
+
+          // ── Le coût rendu par la vue ──────────────────────────────────────
+          const sourceCout = new Map(
+            (await pg2('tickets_with_cost').select('id', 'real_cost'))
+              .map(r => [r.id, r.real_cost === null ? null : Number(r.real_cost)]))
+          const cibleCout = await db('tickets_with_cost').select('id', 'real_cost')
+          const coutEcart = cibleCout.filter(c => {
+            const s = sourceCout.get(c.id)
+            const v = c.real_cost === null ? null : Number(c.real_cost)
+            if (s === null && v === null) return false
+            if (s === null || v === null) return true
+            return Math.abs(s - v) > 0.005
+          })
+          verifier('real_cost identique sur toutes les occurrences',
+            coutEcart.length === 0,
+            coutEcart.length ? coutEcart.slice(0, 3).map(c => c.id).join(', ') : `${cibleCout.length} lignes`)
+
+          // ── Les caractères hors CP1252, sur les VRAIES données ────────────
+          //
+          // Le relevé du 2026-11-19 en comptait deux : la flèche « → ».
+          const horsJeu = await pg2('tickets')
+            .whereRaw("quality_issue ~ '[^\\x00-\\xFF]'")
+            .select('id', 'quality_issue')
+          if (horsJeu.length === 0) {
+            console.log('  (aucun caractère hors CP1252 dans les données — contrôle sauté)')
+          } else {
+            const ids = horsJeu.map(r => r.id)
+            const arrivee = new Map(
+              (await db('tickets').whereIn('id', ids).select('id', 'quality_issue'))
+                .map(r => [r.id, r.quality_issue]))
+            const abimes = horsJeu.filter(r => arrivee.get(r.id) !== r.quality_issue)
+            verifier(`les ${horsJeu.length} textes hors CP1252 sont intacts`,
+              abimes.length === 0,
+              abimes.length ? JSON.stringify(arrivee.get(abimes[0].id)) : JSON.stringify(horsJeu[0].quality_issue.slice(0, 40)))
+          }
+
+          // ── Les montants n'ont pas été arrondis autrement ─────────────────
+          const sommeSource = Number((await pg2('occurrence_lines').sum({ s: 'cost_approx' }).first()).s || 0)
+          const sommeCible = Number((await db('occurrence_lines').sum({ s: 'cost_approx' }).first()).s || 0)
+          verifier('la somme des coûts de ligne est identique au cent près',
+            Math.abs(sommeSource - sommeCible) < 0.005,
+            `${sommeSource.toFixed(2)} vs ${sommeCible.toFixed(2)}`)
+        }
+      } finally {
+        await pg2.destroy()
       }
     }
 

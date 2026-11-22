@@ -165,10 +165,66 @@ trancher.
 `security_invoker='true'` sur `tickets_with_users` disparaît : il faisait
 s'appliquer la RLS, qui n'a plus lieu d'être.
 
+## Les données — **FAIT le 2026-11-22**
+
+```bash
+npm run load:sqlserver -- --truncate
+npm run verify:schema-sqlserver
+```
+
+**20 354 lignes chargées, chaque table au compte.** Et surtout : comparées
+ligne à ligne, pas seulement comptées.
+
+| | |
+|---|---|
+| Colonnes fiscales **recalculées** par SQL Server vs stockées par PostgreSQL | 2574 lignes, identiques |
+| Dates de réception | 2574, aucune n'a glissé |
+| `real_cost` rendu par la vue réécrite | 2574, identiques |
+| Textes contenant un caractère hors CP1252 | 5, intacts |
+| Somme des coûts de ligne | 2 676 110,76 des deux côtés |
+
+Le premier contrôle est le plus parlant : PostgreSQL **stocke** ces trois
+colonnes (un déclencheur les a écrites), SQL Server les **calcule** à partir de
+la seule date. Qu'ils tombent d'accord sur 2574 lignes réelles vaut mieux que
+trois cas choisis.
+
+### Les quatre choses qui font échouer un chargement
+
+1. **L'ordre.** Les clés étrangères ne pardonnent pas : une occurrence avant
+   son compte créateur est refusée.
+2. **Les colonnes calculées.** Les écrire est une **erreur**, pas une
+   redondance. Elles sont lues dans le catalogue de la cible, pour que le
+   script reste en phase avec le schéma.
+3. **La limite de 2100 paramètres** par requête. Avec 46 colonnes, cela fait
+   **45 lignes par lot**, pas 1000 — et dépassée, l'erreur ne parle pas de
+   taille.
+4. **Les types qui ne voyagent pas seuls.** `jsonb` revient en objet et doit
+   repartir en texte ; les booléens deviennent des bits.
+
+### Ce qui a failli passer inaperçu : la casse des identifiants
+
+**SQL Server rend ses `uniqueidentifier` en MAJUSCULES. PostgreSQL les rend
+en minuscules.** La valeur est la même, son écriture non — et tout le code
+compare ces identifiants **comme des chaînes**.
+
+Ce que ça cassait, en silence :
+
+- `ownerOrEncadrant` : `record.created_by === user.id`. L'identifiant du
+  compte vient du jeton (minuscules), celui de la ligne vient de la base
+  (majuscules). Jamais égaux. **Le créateur d'une occurrence ne pourrait plus
+  la modifier, et rien ne dirait pourquoi.**
+- `isOwner` des rapports enregistrés, `selfOrAdmin` des comptes : pareil.
+- Côté navigateur, toutes les correspondances par identifiant — les lignes
+  rattachées à leur occurrence, les photos à leur ligne.
+
+C'est la comparaison des données qui l'a révélé : trois contrôles échouaient
+d'un coup, tous sur des identifiants « absents de la source » qui y étaient
+pourtant. La normalisation est posée au **même endroit** que celle des
+colonnes DATE — `db/knex.js`, la frontière d'accès aux données. Une règle, un
+endroit.
+
 ## Ce qui reste
 
-- **Les données** : 20 209 lignes. Un autre script, et un autre problème —
-  l'ordre des tables, les identifiants à préserver, les dates.
 - **Les politiques RLS** : elles n'ont plus lieu d'être, l'autorisation vit
   dans `server/src/auth/policy.js` depuis novembre 2026.
 - **`DB_CLIENT=mssql`** : faire tourner la couche API sur ce schéma, et

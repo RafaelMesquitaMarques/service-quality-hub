@@ -15,6 +15,7 @@
     "test:http": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"client/src/services/tests/*.test.mjs\"",
     "test:api": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"server/src/**/tests/*.test.mjs\"",
     "schema:sqlserver": "node server/scripts/schema-sqlserver.js",
+    "load:sqlserver": "node server/scripts/load-sqlserver.js",
     "views:sqlserver": "node server/scripts/views-sqlserver.js",
     "verify:schema-sqlserver": "node server/scripts/verify-schema-sqlserver.js",
     "verify:repository": "node server/scripts/verify-repository.js",

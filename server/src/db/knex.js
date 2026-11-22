@@ -76,6 +76,9 @@ function buildConfig(env = process.env) {
   return {
     client,
     connection,
+    // Voir `normaliserUuids` : SQL Server rend les uuid en majuscules, et tout
+    // le code les compare comme des chaînes.
+    ...(client === 'mssql' ? { postProcessResponse: normaliserUuids } : {}),
     pool: {
       min: Number(env.DB_POOL_MIN || 0),
       max: Number(env.DB_POOL_MAX || 10),
@@ -87,6 +90,41 @@ function buildConfig(env = process.env) {
     // elle contient le mot de passe.
     acquireConnectionTimeout: Number(env.DB_POOL_TIMEOUT || 10000),
   }
+}
+
+// Forme d'un uuid. Sert à repérer les valeurs à normaliser, pas à valider.
+const FORME_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * SQL Server rend ses `uniqueidentifier` en MAJUSCULES ; PostgreSQL les rend
+ * en minuscules. La valeur est la même, son écriture non — et tout le code
+ * compare ces identifiants comme des CHAÎNES.
+ *
+ * Ce que ça casserait, sans cette normalisation, et en silence :
+ *
+ *   - `ownerOrEncadrant` : `record.created_by === user.id`. L'identifiant du
+ *     compte vient du jeton (minuscules), celui de la ligne de la base
+ *     (majuscules) : jamais égaux. Le créateur d'une occurrence ne pourrait
+ *     plus la modifier, et personne ne saurait pourquoi.
+ *   - `isOwner` des rapports enregistrés, `selfOrAdmin` des comptes : même
+ *     chose.
+ *   - côté navigateur, toutes les correspondances par identifiant — les
+ *     lignes rattachées à leur occurrence, les photos à leur ligne.
+ *
+ * Le tri de cette normalisation est le MÊME endroit que celui des colonnes
+ * DATE : la frontière d'accès aux données. Une règle, un endroit.
+ */
+function normaliserUuids(valeur) {
+  if (typeof valeur === 'string') {
+    return FORME_UUID.test(valeur) ? valeur.toLowerCase() : valeur
+  }
+  if (Array.isArray(valeur)) return valeur.map(normaliserUuids)
+  if (valeur && typeof valeur === 'object' && !(valeur instanceof Date)) {
+    const sortie = {}
+    for (const [k, v] of Object.entries(valeur)) sortie[k] = normaliserUuids(v)
+    return sortie
+  }
+  return valeur
 }
 
 let instance = null
@@ -109,4 +147,7 @@ async function closeKnex() {
   }
 }
 
-module.exports = { buildConfig, getKnex, closeKnex, configurerTypesPg, DIALECTS, OID_DATE }
+module.exports = {
+  buildConfig, getKnex, closeKnex, configurerTypesPg, normaliserUuids,
+  DIALECTS, OID_DATE, FORME_UUID,
+}
