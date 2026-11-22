@@ -1,6 +1,6 @@
 # Migration Azure — ce que l'application attend de la base de données
 
-Document destiné au TI. État au 2026-11-18.
+Document destiné au TI. État au 2026-11-21.
 
 ## Contexte
 
@@ -157,6 +157,17 @@ sont pas remplies :
 La base faisant 30 à 50 Mo, un dump quotidien compressé est négligeable : une
 année de rétention tient dans quelques centaines de Mo.
 
+**Mise à jour du 2026-11-21.** Ces trois conditions ne se formulent plus en
+`pg_dump` : la cible étant SQL Server, les données vivent sur le serveur SQL du
+TI, pas sur le VM. Les points 1 et 2 relèvent donc de son dispositif — le TI a
+indiqué le 2026-11-19 qu'**un plan de maintenance existe déjà sur le serveur
+SQL de PROD**, et qu'il suffirait d'y ajouter la base une fois créée. Elle l'a
+été le 2026-11-21. Restent donc deux demandes, et deux seulement :
+
+1. faire **inscrire `checkmate` au plan de maintenance**, sur QA et sur PROD ;
+2. en faire **tester une restauration** — le point 3 d'origine, toujours à notre
+   charge, et le seul qui prouve quelque chose.
+
 ## DEV et PROD sont deux serveurs
 
 Précision du TI le 2026-11-19 : le serveur de base fourni est celui de **DEV**.
@@ -168,7 +179,23 @@ pour du DEV.
 autre serveur, et c'est celle qui compte : c'est là que vivra l'historique
 qualité depuis 2024-11. À poser avant la bascule, pas après.
 
-## Questions au TI — état au 2026-11-19
+**2026-11-21 — QA et PROD existent.** Le TI a créé la base `checkmate` sur les
+serveurs SQL de QA et de PROD. Les informations de connexion ne nous sont pas
+remises : le TI les déposera dans les fichiers d'environnement des VM Linux, à
+la demande. C'est cohérent avec le filtrage réseau décrit plus haut — le
+chargement des données s'exécutera depuis le VM applicatif, jamais depuis un
+poste de travail.
+
+Trois environnements, trois bases du même nom, trois serveurs distincts. À
+confirmer auprès du TI **avant** d'écrire le schéma : **la collation des trois
+bases**, qui doit être la même partout. Celle du DEV est insensible à la casse
+mais en page de code 1252, pas UTF-8 — d'où l'obligation de `nvarchar`
+(voir [04-choix-query-builder.md](04-choix-query-builder.md)). Si QA ou PROD
+avait été créée autrement, un schéma validé en DEV ne se comporterait pas de la
+même façon en PROD, et le silence est la pire des réponses : un `varchar`
+remplace les caractères hors jeu sans rien signaler.
+
+## Questions au TI — état au 2026-11-21
 
 **Répondu :**
 
@@ -192,7 +219,21 @@ qualité depuis 2024-11. À poser avant la bascule, pas après.
    (TI, 2026-11-19). Les photos y sont donc couvertes.
 6. L'authentification doit-elle passer par **Entra ID**, ou l'app garde-t-elle
    ses propres comptes ?
-7. Pour QA et PROD, réplique-t-on le même montage sur chaque VM ?
+7. ~~Pour QA et PROD, réplique-t-on le même montage sur chaque VM ?~~
+   **Pour la base, oui** : `checkmate` existe sur les serveurs SQL de QA et de
+   PROD depuis le 2026-11-21, et le TI déposera les chaînes de connexion dans
+   les fichiers d'environnement des VM à la demande. Côté photos, les
+   sous-dossiers `dev`, `qa` et `prod` existent déjà sur le serveur de
+   fichiers.
+
+**Nouvelles questions, 2026-11-21 :**
+
+8. Les bases `checkmate` de QA et de PROD ont-elles la **même collation** que
+   celle du DEV ?
+9. Peut-on **inscrire ces bases au plan de maintenance** maintenant, plutôt
+   qu'au moment de la bascule ?
+10. Une **restauration** de ce plan a-t-elle déjà été testée, sur n'importe
+    quelle base du serveur de PROD ?
 
 > Le TI rappelle que l'infrastructure actuelle est provisoire, le temps qu'une
 > architecture pérenne soit définie, et que l'application devra sans doute être
