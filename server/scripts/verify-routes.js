@@ -107,6 +107,16 @@ async function main() {
     verifier('toutes les lignes respectent le filtre',
       (f.data?.occurrences || []).length > 0 && f.data.occurrences.every(o => o.status === 'completed'))
 
+    // La recherche passe par `ilike`, qui n'existe QUE chez PostgreSQL. Si
+    // knex ne le traduit pas sur SQL Server, c'est ici que ça se voit — et
+    // nulle part ailleurs, puisque aucun autre contrôle ne cherche de texte.
+    const recherche = await appel('/?search=porte&limit=5', { role: 'manager' })
+    verifier('la recherche texte répond : 200', recherche.status === 200,
+      (recherche.data?.occurrences?.length ?? 0) + ' résultat(s) sur ' + recherche.data?.total)
+    verifier('tous les résultats contiennent le terme cherché',
+      (recherche.data?.occurrences || []).length > 0 &&
+      (recherche.data?.occurrences || []).every(o => /porte/i.test(o.quality_issue || '')))
+
     console.log('\n4. Autorisation — les refus')
     verifier('un viewer ne crée pas : 403',
       (await appel('/', { role: 'viewer', methode: 'POST', corps: { quality_issue: 'x' } })).status === 403)

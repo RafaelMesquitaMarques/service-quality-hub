@@ -15,7 +15,7 @@
 const fs = require('fs')
 const path = require('path')
 const knexFactory = require('knex')
-const { configurerTypesPg, normaliserUuids } = require('../src/db/knex')
+const { configurerTypesPg, normaliserMssql, COLONNES_DATE } = require('../src/db/knex')
 
 function cible() {
   const manquants = ['MSSQL_HOST', 'MSSQL_USER', 'MSSQL_PASSWORD', 'MSSQL_DATABASE']
@@ -38,8 +38,8 @@ function cible() {
       },
     },
     pool: { min: 0, max: 3 },
-    // SQL Server rend les uuid en majuscules — voir normaliserUuids.
-    postProcessResponse: normaliserUuids,
+    // Casse des uuid et colonnes DATE — voir normaliserMssql.
+    postProcessResponse: normaliserMssql,
   })
 }
 
@@ -232,6 +232,35 @@ async function main() {
         await pg.destroy()
       }
     }
+
+    // ── 8bis. La liste des colonnes DATE est-elle toujours juste ? ─────────
+    //
+    // `normaliserMssql` rend les colonnes DATE en chaîne AAAA-MM-JJ, et il les
+    // reconnaît par leur NOM — `postProcessResponse` ne reçoit que des lignes,
+    // sans leur typage. La règle n'est sûre que tant que ces noms ne désignent
+    // nulle part ailleurs une colonne d'un autre type. Ajouter une colonne
+    // pourrait la rendre fausse en silence : d'où ce contrôle.
+    console.log('\n8bis. Les colonnes DATE, reconnues par leur nom')
+    const typesParNom = {}
+    for (const c of await db('information_schema.columns')
+      .where({ table_schema: 'dbo' })
+      .whereIn('data_type', ['date', 'datetimeoffset', 'datetime2', 'datetime', 'time'])
+      .select('table_name', 'column_name', 'data_type')) {
+      ;(typesParNom[c.column_name] = typesParNom[c.column_name] || new Set()).add(c.data_type)
+    }
+
+    const vraiesDates = Object.entries(typesParNom)
+      .filter(([, t]) => t.has('date')).map(([n]) => n).sort()
+    const connues = [...COLONNES_DATE].sort()
+    verifier('la liste du code correspond aux colonnes date de la base',
+      JSON.stringify(vraiesDates) === JSON.stringify(connues),
+      `base : ${vraiesDates.join(', ')} | code : ${connues.join(', ')}`)
+
+    const ambigus = Object.entries(typesParNom)
+      .filter(([, t]) => t.has('date') && t.size > 1)
+      .map(([n, t]) => `${n} (${[...t].join('/')})`)
+    verifier('aucun de ces noms ne désigne ailleurs une colonne d un autre type',
+      ambigus.length === 0, ambigus.join(', ') || 'aucune ambiguïté')
 
     // ── 9. Les données chargées, comparées LIGNE À LIGNE ───────────────────
     //

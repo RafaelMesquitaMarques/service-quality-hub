@@ -223,9 +223,61 @@ pourtant. La normalisation est posée au **même endroit** que celle des
 colonnes DATE — `db/knex.js`, la frontière d'accès aux données. Une règle, un
 endroit.
 
+## La couche API sur SQL Server — **FAIT le 2026-11-22**
+
+```bash
+DB_CLIENT=mssql \
+DATABASE_URL="mssql://utilisateur:motdepasse@hote:1433/checkmate?encrypt=false&trust=true" \
+npm run verify:routes
+```
+
+**97 contrôles passent — exactement les mêmes que sur PostgreSQL.** La même
+suite, la même application, le même code : seule la variable change.
+
+Trois choses ont dû être réglées, et aucune ne se voyait avant d'essayer.
+
+### La chaîne de connexion ne suffisait pas
+
+Le document 04 promettait que changer de moteur serait « `DB_CLIENT` et une
+autre chaîne de connexion ». Presque : knex accepte bien une adresse
+`mssql://…`, mais il en rend le **port sous forme de texte**, et le pilote
+tedious exige un nombre. L'erreur — « config.options.port must be of type
+number » — ne dit pas d'où elle vient. `buildConfig` construit donc lui-même
+la configuration pour SQL Server.
+
+### Les colonnes DATE, le même piège sur l'autre moteur
+
+Le pilote `tedious` rend une colonne `date` en objet Date, comme le pilote
+`pg` le faisait. Même réponse : la chaîne **AAAA-MM-JJ**, posée au même
+endroit. Les trois chemins — PostgREST, pg, tedious — rendent maintenant la
+même chose au navigateur.
+
+Comme `postProcessResponse` ne reçoit que des lignes, sans leur typage, les
+colonnes sont reconnues **par leur nom**. C'est sûr tant qu'aucun de ces cinq
+noms ne désigne ailleurs une colonne d'un autre type — et
+`verify:schema-sqlserver` le revérifie à chaque passage, pour qu'ajouter une
+colonne ne rende pas la règle fausse en silence.
+
+### `ilike` n'existe pas, et un commentaire disait le contraire
+
+`routes/occurrences.js` cherchait avec `ilike`, et son commentaire affirmait
+que « sur la base cible, Knex produira un LIKE ordinaire ». **C'est faux** :
+knex l'envoie tel quel, et SQL Server répond « An expression of non-boolean
+type specified in a context where a condition is expected, near 'ilike' ».
+
+Seul un contrôle qui **cherche vraiment du texte** pouvait le dire — aucun ne
+le faisait, parce que le filtre testé portait sur le statut. Le contrôle existe
+maintenant, et la recherche rend **40 résultats des deux côtés**.
+
+`whereInsensible` (dans `db/knex.js`) fait `lower(??) like lower(?)`, qui
+marche partout.
+
 ## Ce qui reste
 
+- `verify:repository` est encore écrit pour PostgreSQL seulement : il
+  fabrique son instance avec `client: 'pg'`. Le rendre agnostique donnerait un
+  second jeu de contrôles sur SQL Server, au niveau du dépôt cette fois.
 - **Les politiques RLS** : elles n'ont plus lieu d'être, l'autorisation vit
   dans `server/src/auth/policy.js` depuis novembre 2026.
-- **`DB_CLIENT=mssql`** : faire tourner la couche API sur ce schéma, et
-  repasser les suites de vérification dessus.
+- Exécuter tout cela sur le **vrai serveur du DEV**, le jour où le flux 1433
+  s'ouvre depuis un poste — ou le faire exécuter par le TI.

@@ -35,7 +35,7 @@
 const fs = require('fs')
 const path = require('path')
 const knexFactory = require('knex')
-const { configurerTypesPg, normaliserUuids } = require('../src/db/knex')
+const { configurerTypesPg, normaliserMssql } = require('../src/db/knex')
 
 function chaineSource() {
   if (process.env.DATABASE_URL) return process.env.DATABASE_URL
@@ -69,8 +69,8 @@ function cible() {
       },
     },
     pool: { min: 0, max: 3 },
-    // SQL Server rend les uuid en majuscules — voir normaliserUuids.
-    postProcessResponse: normaliserUuids,
+    // Casse des uuid et colonnes DATE — voir normaliserMssql.
+    postProcessResponse: normaliserMssql,
   })
 }
 

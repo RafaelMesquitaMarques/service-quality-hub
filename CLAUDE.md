@@ -342,6 +342,17 @@ SQL Server caps at 2100 parameters per statement, and turns `jsonb` back into
 text. 20 354 rows, then compared row by row — including the fiscal columns
 SQL Server **recomputes** against the ones PostgreSQL **stored**.
 
+**The API layer runs on SQL Server** (2026-11-22): the same `verify:routes`
+suite passes **97 checks on both engines**, only `DB_CLIENT` and
+`DATABASE_URL` change. Three things had to be fixed first, none of which
+showed before trying. knex parses an `mssql://` url but leaves the **port as
+text**, which tedious rejects — `buildConfig` now builds the mssql connection
+itself. `tedious` returns `date` columns as `Date` objects, the same trap as
+`pg`, so the same boundary turns them into `YYYY-MM-DD`; the columns are
+recognised **by name** (no name is shared with another type, and
+`verify:schema-sqlserver` re-checks that). And **`ilike` does not exist on
+SQL Server** — knex sends it verbatim; use `whereInsensible` instead.
+
 Design notes and the endpoint inventory live in `docs/migration-azure/`.
 Target engine is **SQL Server** (see `docs/migration-azure/`). Its collation is
 case-insensitive but **codepage 1252, not UTF-8** — so every text column must be

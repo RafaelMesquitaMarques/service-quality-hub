@@ -13,7 +13,7 @@ const router = require('express').Router()
 const { requireAuth } = require('../middleware/auth')
 const { requireCan, requireCanOn } = require('../middleware/authorize')
 const { gardeUuidParam } = require('../middleware/uuid')
-const { getKnex } = require('../db/knex')
+const { getKnex, whereInsensible } = require('../db/knex')
 const { occurrenceRepository, VIEW } = require('../occurrences/repository')
 const { fileStorage } = require('../photos/storage')
 const {
@@ -69,9 +69,10 @@ router.get('/', requireCan('read', 'occurrences'), async (req, res) => {
     }
     if (date_from) q = q.where('issue_reception_date', '>=', date_from)
     if (date_to) q = q.where('issue_reception_date', '<=', date_to)
-    // `ilike` est l'insensibilité à la casse de PostgreSQL. Sur la base cible,
-    // dont la collation est déjà insensible, Knex produira un LIKE ordinaire.
-    if (search) q = q.where('quality_issue', 'ilike', `%${search}%`)
+    // Surtout pas `ilike` : il n'existe que chez PostgreSQL, knex l'envoie
+    // tel quel, et SQL Server le refuse. Vérifié le 2026-11-22 — le
+    // commentaire qui était ici affirmait le contraire.
+    if (search) q = whereInsensible(q, 'quality_issue', `%${search}%`)
     return q
   }
 

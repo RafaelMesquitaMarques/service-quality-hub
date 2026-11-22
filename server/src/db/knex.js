@@ -75,10 +75,10 @@ function buildConfig(env = process.env) {
 
   return {
     client,
-    connection,
-    // Voir `normaliserUuids` : SQL Server rend les uuid en majuscules, et tout
-    // le code les compare comme des chaînes.
-    ...(client === 'mssql' ? { postProcessResponse: normaliserUuids } : {}),
+    connection: client === 'mssql' ? connexionMssql(connection) : connection,
+    // Deux normalisations, une frontière : la casse des identifiants, et les
+    // colonnes DATE rendues en chaîne. Voir `normaliserMssql`.
+    ...(client === 'mssql' ? { postProcessResponse: normaliserMssql } : {}),
     pool: {
       min: Number(env.DB_POOL_MIN || 0),
       max: Number(env.DB_POOL_MAX || 10),
@@ -127,6 +127,114 @@ function normaliserUuids(valeur) {
   return valeur
 }
 
+/**
+ * Transforme une chaîne de connexion en configuration pour SQL Server.
+ *
+ * Nécessaire, et ce n'est pas qu'un détail : knex accepte bien une chaîne
+ * `mssql://…`, mais il en rend le PORT sous forme de texte, et le pilote
+ * tedious exige un nombre. L'erreur, « config.options.port must be of type
+ * number », ne dit pas d'où elle vient.
+ *
+ * C'est la seule chose que le changement de moteur a demandé au-delà de
+ * `DB_CLIENT` — la promesse du document 04 tenait presque.
+ *
+ * Forme attendue :
+ *     mssql://utilisateur:motdepasse@hote:1433/base?encrypt=false&trust=true
+ *
+ * Un mot de passe contenant « @ », « / » ou « : » doit être encodé en
+ * pourcentage, sinon l'adresse se coupe au mauvais endroit.
+ */
+function connexionMssql(url) {
+  let u
+  try {
+    u = new URL(url)
+  } catch {
+    throw new Error(
+      'DATABASE_URL n\'est pas une adresse valide. Forme attendue : ' +
+      'mssql://utilisateur:motdepasse@hote:1433/base')
+  }
+  const lire = (v) => (v ? decodeURIComponent(v) : v)
+  const vrai = (nom, defaut) => {
+    const v = u.searchParams.get(nom)
+    return v === null ? defaut : v !== 'false'
+  }
+
+  return {
+    server: lire(u.hostname),
+    port: Number(u.port || 1433),
+    user: lire(u.username),
+    password: lire(u.password),
+    database: lire(u.pathname.replace(/^\//, '')),
+    options: {
+      // Chiffré par défaut : c'est ce qu'on veut sur le réseau de Foliot. Le
+      // certificat auto-signé d'un serveur local demande `trust=true`.
+      encrypt: vrai('encrypt', true),
+      trustServerCertificate: vrai('trust', false),
+    },
+  }
+}
+
+/**
+ * Les colonnes de type `date` du schéma.
+ *
+ * Le pilote tedious rend une colonne `date` en objet Date — à minuit UTC —
+ * exactement comme le pilote pg rendait un `date` en Date à minuit LOCAL. Le
+ * piège est le même, et la réponse aussi : une colonne DATE n'a ni heure ni
+ * fuseau, sa seule représentation fidèle est la chaîne AAAA-MM-JJ. C'est aussi
+ * ce que rend PostgREST, et ce que rend désormais le pilote pg : les trois
+ * chemins donnent la même chose au navigateur.
+ *
+ * Pourquoi par NOM et non par type : `postProcessResponse` ne reçoit que des
+ * lignes, sans leur provenance ni leur typage. Relevé sur la base convertie le
+ * 2026-11-22 : aucun de ces cinq noms ne désigne ailleurs une colonne d'un
+ * autre type, donc la règle ne peut pas se tromper de colonne.
+ * `verify:schema-sqlserver` le revérifie, pour que l'ajout d'une colonne ne
+ * la rende pas fausse en silence.
+ */
+const COLONNES_DATE = new Set([
+  'delivery_date', 'due', 'issue_reception_date', 'meeting_date', 'wish_delivery_date',
+])
+
+/**
+ * Le traitement des réponses de SQL Server : la casse des identifiants, et les
+ * colonnes DATE. Les deux au même endroit, la frontière d'accès aux données.
+ */
+function normaliserMssql(valeur, cle = null) {
+  if (typeof valeur === 'string') {
+    return FORME_UUID.test(valeur) ? valeur.toLowerCase() : valeur
+  }
+  if (valeur instanceof Date) {
+    // Minuit UTC : `toISOString` rend donc le bon jour, sans décalage.
+    return cle && COLONNES_DATE.has(cle) ? valeur.toISOString().slice(0, 10) : valeur
+  }
+  if (Array.isArray(valeur)) return valeur.map(v => normaliserMssql(v, cle))
+  if (valeur && typeof valeur === 'object') {
+    const sortie = {}
+    for (const [k, v] of Object.entries(valeur)) sortie[k] = normaliserMssql(v, k)
+    return sortie
+  }
+  return valeur
+}
+
+/**
+ * Compare un texte sans tenir compte de la casse, sur les deux moteurs.
+ *
+ * `ilike` n'existe QUE chez PostgreSQL. Knex ne le traduit pas : il l'envoie
+ * tel quel, et SQL Server répond « An expression of non-boolean type specified
+ * in a context where a condition is expected, near 'ilike' ».
+ *
+ * Un commentaire de `routes/occurrences.js` affirmait que knex produirait un
+ * LIKE ordinaire sur la base cible. C'était faux, et seul un contrôle qui
+ * CHERCHE vraiment du texte pouvait le dire — aucun autre ne le faisait.
+ *
+ * `lower()` des deux côtés fonctionne partout. Sur SQL Server la collation
+ * est déjà insensible à la casse, donc l'appel est redondant ; il ne coûte
+ * rien et garde une seule expression pour les deux moteurs.
+ */
+function whereInsensible(requete, colonne, motif) {
+  return requete.whereRaw('lower(??) like lower(?)', [colonne, motif])
+}
+
 let instance = null
 
 /** Instance partagée, créée au premier appel seulement. */
@@ -149,5 +257,6 @@ async function closeKnex() {
 
 module.exports = {
   buildConfig, getKnex, closeKnex, configurerTypesPg, normaliserUuids,
-  DIALECTS, OID_DATE, FORME_UUID,
+  normaliserMssql, connexionMssql, whereInsensible,
+  COLONNES_DATE, DIALECTS, OID_DATE, FORME_UUID,
 }
