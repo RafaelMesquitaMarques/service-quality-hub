@@ -18,6 +18,46 @@ const path = require('path')
 const fs = require('fs')
 const jwt = require('jsonwebtoken')
 
+/**
+ * Les colonnes que le NAVIGATEUR lit vraiment, extraites de son propre code.
+ *
+ * Les recopier ici les laisserait diverger en silence : le jour où le moteur
+ * de rapports lit une colonne de plus, l'export rendrait une colonne vide, et
+ * rien ne le dirait. Les LIRE oblige ce contrôle à parler du vrai client.
+ *
+ * C'est la question que la bascule pose : les deux chemins rendent-ils la même
+ * chose ? Un statut 200 ne répond pas — une colonne manquante répond 200 aussi.
+ */
+function colonnesDuNavigateur() {
+  const source = fs.readFileSync(
+    path.join(__dirname, '..', '..', 'client', 'src', 'services', 'api.js'), 'utf8')
+
+  const liste = (nom) => {
+    const tableau = source.match(new RegExp('const ' + nom + ' = \\[([^\\]]*)\\]'))
+    if (tableau) return (tableau[1].match(/'([^']+)'/g) || []).map(s => s.slice(1, -1))
+    const chaine = source.match(new RegExp('const ' + nom + " = '([^']*)'"))
+    if (chaine) return chaine[1].split(',').map(c => c.trim()).filter(Boolean)
+    throw new Error('constante introuvable dans api.js : ' + nom)
+  }
+
+  return {
+    rapportsOccurrences: liste('REPORT_TICKET_COLS'),
+    rapportsLignes: liste('REPORT_LINE_COLS'),
+    // `withTitle` ajoute l'intitulé, l'id et l'ordre — voir fetchOccurrenceLines.
+    tableauLignes: [...liste('LINE_AGG_COLS'), 'quality_issue', 'id', 'sort_order'],
+    // Les champs que `buildUnits` et `inDashboardScope` lisent sur l'en-tête
+    // (metrics.js). Ceux-là sont nommés à la main : ils ne viennent pas d'une
+    // liste de colonnes, le client demandant la vue entière.
+    tableauOccurrences: ['id', 'status', 'brand', 'fiscal_month', 'issue_reception_date',
+      'cost_approx', 'project_name', 'ship_to'],
+  }
+}
+
+/** Les colonnes attendues qui manquent à une ligne rendue. */
+function colonnesManquantes(attendues, ligne) {
+  return attendues.filter(c => !(c in (ligne || {})))
+}
+
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') })
 
 if (!process.env.DATABASE_URL) {
@@ -372,6 +412,23 @@ async function main() {
         `${rep.data?.counts?.occurrences} / ${anneeTableau.n}`)
       verifier('l annee est rendue en nombre', rep.data?.fiscalYear === FY)
 
+      // Les COLONNES, pas seulement le statut. Le tableau de bord ne calcule
+      // rien ici : si une colonne manque, les chiffres sont faux en silence.
+      const colonnes = colonnesDuNavigateur()
+      const uneOcc = rep.data?.occurrences?.[0]
+      const uneLigne = rep.data?.lines?.[0]
+      verifier('chaque occurrence porte ce que metrics.js lit sur l en-tete',
+        !!uneOcc && colonnesManquantes(colonnes.tableauOccurrences, uneOcc).length === 0,
+        uneOcc ? 'manque : ' + (colonnesManquantes(colonnes.tableauOccurrences, uneOcc).join(', ') || 'rien')
+               : 'aucune occurrence')
+      if (!uneLigne) {
+        console.log('  (aucune ligne cette annee — colonnes des lignes non verifiees)')
+      } else {
+        verifier('chaque ligne porte les memes colonnes que par Supabase',
+          colonnesManquantes(colonnes.tableauLignes, uneLigne).length === 0,
+          'manque : ' + (colonnesManquantes(colonnes.tableauLignes, uneLigne).join(', ') || 'rien'))
+      }
+
       verifier('sans annee : 400',
         (await appelTableau('/', { role: 'viewer' })).status === 400)
       verifier('annee invalide : 400',
@@ -396,6 +453,24 @@ async function main() {
     verifier('les referentiels sont des listes de noms',
       ['departments', 'categories', 'plants'].every(k => Array.isArray(jeu.data?.referentials?.[k])),
       `${jeu.data?.referentials?.departments?.length} departements`)
+
+    // Le moteur de rapports lit ces colonnes PAR LEUR NOM. Une qui manque ne
+    // fait pas echouer l export : elle le rend vide, colonne par colonne.
+    const colJeu = colonnesDuNavigateur()
+    const occJeu = jeu.data?.tickets?.[0]
+    const ligneJeu = jeu.data?.lines?.[0]
+    verifier('chaque occurrence porte les colonnes demandees a Supabase',
+      !!occJeu && colonnesManquantes(colJeu.rapportsOccurrences, occJeu).length === 0,
+      occJeu ? 'manque : ' + (colonnesManquantes(colJeu.rapportsOccurrences, occJeu).join(', ') || 'rien')
+             : 'aucune occurrence')
+    verifier('chaque ligne porte les colonnes demandees a Supabase',
+      !!ligneJeu && colonnesManquantes(colJeu.rapportsLignes, ligneJeu).length === 0,
+      ligneJeu ? 'manque : ' + (colonnesManquantes(colJeu.rapportsLignes, ligneJeu).join(', ') || 'rien')
+               : 'aucune ligne')
+    verifier('les liens de reunion sont a plat, avec leur date',
+      Array.isArray(jeu.data?.meetingLinks) && jeu.data.meetingLinks.every(
+        l => 'ticket_id' in l && 'meeting_date' in l),
+      `${jeu.data?.meetingLinks?.length} lien(s)`)
 
     console.log('\n13. Identifiants mal formes : 404, jamais 500')
     //

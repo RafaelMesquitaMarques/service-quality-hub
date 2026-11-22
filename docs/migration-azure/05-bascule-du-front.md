@@ -204,6 +204,66 @@ restent sur leur chemin : elles appartiennent à la zone « occurrences » et
 basculeront avec elle. Les zones sont indépendantes, l'écran peut donc être à
 moitié sur chaque — c'est voulu.
 
+## Quatrième et cinquième : le tableau de bord et le jeu de données
+
+Les deux plus gros gains, et les deux lectures les plus visibles de
+l'application.
+
+| | avant | après |
+|---|---|---|
+| Tableau de bord, une année | ~12 allers-retours | **1** — 1 428 occurrences et 1 360 lignes en 286 ms |
+| Jeu de données des rapports | ~15 allers-retours | **1** — 2 574 occurrences et 2 828 lignes en 467 ms |
+
+Ces deux-là **restent dans `api.js`**, au lieu d'avoir leur adaptateur comme
+les trois écrans précédents : elles s'appuient sur `ticketApi.list` et
+`fetchOccurrenceLines`, qui vivent dans ce fichier. Les en sortir créerait un
+cycle d'imports pour ne rien gagner — ce qui compte est que les deux chemins
+soient côte à côte, pas qu'ils soient dans un fichier séparé.
+
+### Le périmètre du tableau de bord reste côté client
+
+La route rend les lignes de **toutes** les occurrences de l'année, là où le
+navigateur ne relit que celles des occurrences dans le périmètre. C'est voulu :
+le périmètre (statuts `quality_meeting` + `completed`) est une règle du
+client, que `metrics.js` teste. `buildUnits` saute les occurrences hors
+périmètre, donc leurs lignes ne sont jamais regardées — elles sont inertes.
+Poser la règle aussi côté serveur en ferait une **seconde définition**, à tenir
+en double.
+
+Même raison pour l'année fiscale : la route n'en suppose aucune. « Décembre
+ouvre l'exercice suivant » vit côté client.
+
+### La lecture répétable, qui n'existait pas
+
+Le chemin Supabase lit les occurrences, puis les lignes, puis l'historique **à
+des moments différents** : un rapport peut mélanger deux états de la base. Les
+six lectures de `/api/reports/dataset` sont dans une transaction en lecture
+répétable, donc elles voient toutes la même base.
+
+### Ce que « rendre la même chose » veut dire
+
+Un statut 200 ne le dit pas. **Une colonne manquante répond 200 elle aussi** —
+et le moteur de rapports, qui lit ses colonnes par leur nom, rendrait une
+colonne vide sans rien signaler. C'est le genre de défaut qu'on ne voit qu'au
+moment d'expliquer un export à quelqu'un.
+
+Les contrôles lisent donc les listes de colonnes **dans le code du navigateur**
+(`REPORT_TICKET_COLS`, `REPORT_LINE_COLS`, `LINE_AGG_COLS` dans `api.js`) et
+vérifient que chaque ligne rendue par le serveur les porte. Les recopier dans
+le script de vérification les aurait laissées diverger en silence : le jour où
+le moteur lit une colonne de plus, le contrôle doit échouer, pas l'export.
+
+Résultat : **36 colonnes d'occurrence et 22 de ligne** pour les rapports,
+**9 colonnes de ligne et 8 champs d'en-tête** pour le tableau de bord, aucune
+manquante.
+
+### La progression disparaît, et c'est honnête
+
+L'écran Rapports affiche « occurrences 1 000 / 2 574 » pendant le chargement.
+En une seule requête il n'y a rien à annoncer avant la réponse : l'écran reste
+sur « occurrences … ». Moins bavard, mais vrai — et la réponse arrive en moins
+d'une demi-seconde.
+
 ## Ce qui est vérifié, et ce qui ne l'est pas
 
 Vérifié le 2026-11-22 :
@@ -216,9 +276,10 @@ Vérifié le 2026-11-22 :
   les deux moitiés se comprennent ;
 - `npm run build` — le bundle se construit (10 s sur C:).
 
-Et le 2026-11-22, pour les revenus et les réunions : **99 contrôles** de
-`verify:routes` sur SQL Server (97 avant, plus les deux de `/meetings/links`),
-485 tests sans base.
+Et le 2026-11-22, au fil des cinq écrans : **104 contrôles** de
+`verify:routes` sur SQL Server (97 au départ — deux pour `/meetings/links`,
+cinq pour les colonnes du tableau de bord et du jeu de données), 485 tests
+sans base.
 
 **Les adaptateurs eux-mêmes ne sont pas testés**, et c'est structurel : ils
 importent le client Supabase, qui a besoin de `import.meta.env`, donc ils ne se
@@ -232,7 +293,7 @@ des identifiants. Reste donc à faire, par quelqu'un qui peut se connecter :
 lever le drapeau contre un serveur joignable et faire le tour des écrans.
 
 ```bash
-VITE_API_AREAS=registries,revenue,meetings
+VITE_API_AREAS=registries,revenue,meetings,dashboard,dataset
 ```
 
 - **Référentiels** : lister, créer, renommer, désactiver, supprimer (une entrée
@@ -241,15 +302,24 @@ VITE_API_AREAS=registries,revenue,meetings
   grille entière et vérifier que la confirmation apparaît ;
 - **Réunions** : ouvrir une réunion, cocher une action, ajouter et retirer une
   occurrence de l'ordre du jour, enregistrer des notes, créer une réunion à une
-  date **déjà prise** (409), en supprimer une.
+  date **déjà prise** (409), en supprimer une ;
+- **Tableau de bord** : comparer les chiffres drapeau levé / drapeau baissé.
+  Ils doivent être **identiques** — c'est la vérification qui compte, et la
+  seule qu'un humain puisse faire ici ;
+- **Rapports** : lancer un rapport et l'exporter, puis comparer au même export
+  fait drapeau baissé.
 
 ## Ordre proposé pour la suite
 
 1. **Référentiels** — fait le 2026-11-22, derrière le drapeau.
 2. **Revenus** — fait le 2026-11-22.
 3. **Réunions** — fait le 2026-11-22.
-4. **Tableau de bord** et **jeu de données** — lecture seule, gros gain
-   (deux requêtes au lieu de douze), mais très visibles : à faire quand la
-   plomberie aura servi ailleurs.
+4. **Tableau de bord** et **jeu de données** — fait le 2026-11-22. Lecture
+   seule, le plus gros gain (une requête au lieu d'une douzaine), et les plus
+   visibles : d'où les contrôles sur les colonnes.
 5. **Occurrences et lignes** — le cœur, et le plus de monde dessus. En dernier.
+   C'est la seule tranche restante qui ÉCRIT les données métier.
 6. **Comptes**, puis l'**authentification**, qui attend la réponse sur Entra ID.
+
+Il reste donc deux étapes au front, et l'une des deux (l'authentification) ne
+dépend pas de nous.

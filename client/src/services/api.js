@@ -1,4 +1,10 @@
 import { supabase } from './supabase'
+// Deux lectures de cette page passent par la couche API quand le drapeau est
+// levé (zones `dashboard` et `dataset`). Elles restent ici, et non dans un
+// adaptateur à part comme les référentiels : elles s'appuient sur `ticketApi`
+// et `fetchOccurrenceLines`, qui vivent dans ce fichier — les sortir créerait
+// un cycle d'imports pour ne rien gagner.
+import { api, usesApi } from './apiClient'
 import { useAuthStore } from '../store/authStore'
 import { getFiscalYear, getFiscalMonth, fiscalFieldsOf, currentFiscalYear } from '../utils/fiscal'
 
@@ -299,6 +305,25 @@ export async function fetchOccurrenceLines(occurrenceIds, { withTextFields = fal
 // qu'elles rechargeaient, tous les coûts retombaient sur l'en-tête (−41 % sur
 // FY2026) — un total faux pouvait être lu ou capturé.
 export async function fetchDashboardYear(fiscalYear, inScope) {
+  // UNE requête : `GET /api/dashboard?fiscal_year=N` rend les occurrences de
+  // l'année ET leurs lignes, par une jointure. Le chemin Supabase ci-dessous
+  // pagine les occurrences par 1000, puis relit les lignes par paquets de 150
+  // identifiants — une douzaine d'allers-retours pour FY2025, deux ici.
+  //
+  // La route NE CALCULE RIEN : tous les chiffres restent dans
+  // `pages/Dashboard/metrics.js`, testé par `npm run test:dashboard`.
+  //
+  // `inScope` ne sert qu'au chemin Supabase, pour ne pas relire les lignes des
+  // occurrences hors périmètre. La couche API rend les lignes de TOUTES les
+  // occurrences de l'année, et c'est voulu : le périmètre du tableau de bord
+  // est une règle du client — `buildUnits` saute les occurrences hors
+  // périmètre, donc leurs lignes ne sont jamais regardées. La poser aussi côté
+  // serveur en ferait une seconde définition, à tenir en double.
+  if (usesApi('dashboard')) {
+    const reponse = await api.get('/api/dashboard', { fiscal_year: fiscalYear })
+    return { tickets: reponse?.occurrences || [], lines: reponse?.lines || [] }
+  }
+
   const { data } = await ticketApi.list({ fiscal_year: fiscalYear })
   const ids = data.tickets.filter(inScope).map(t => t.id)
   const lines = ids.length ? await fetchOccurrenceLines(ids, { withTitle: true }) : []
@@ -343,7 +368,51 @@ async function fetchAllPages(build, onPage) {
   return out.filter(r => (r?.id === undefined ? true : seen.has(r.id) ? false : (seen.add(r.id), true)))
 }
 
+/**
+ * Le jeu de données par la couche API : UNE requête, six lectures SQL faites
+ * dans une transaction en LECTURE RÉPÉTABLE — les six voient donc la même
+ * base. Le chemin Supabase, lui, lit les occurrences, puis les lignes, puis
+ * l'historique à des moments différents : un rapport peut mélanger deux états.
+ *
+ * Aucune progression intermédiaire à annoncer, puisque c'est un seul
+ * aller-retour : l'écran reste sur « occurrences … » jusqu'à la réponse, ce
+ * qui est exactement la vérité.
+ */
+async function fetchReportDatasetParApi() {
+  const d = await api.get('/api/reports/dataset')
+  const tickets = d?.tickets || []
+  const lines = d?.lines || []
+
+  // Même promesse que l'autre chemin : ne jamais présenter — ni exporter — un
+  // jeu tronqué sans le dire. Ici rien ne pagine, donc rien ne peut tronquer ;
+  // mais le serveur annonce ses comptes, et les vérifier transforme une
+  // intention en garantie.
+  const annonces = d?.counts || {}
+  const manque = (annonce, recu) => typeof annonce === 'number' && recu < annonce
+  if (manque(annonces.tickets, tickets.length) || manque(annonces.lines, lines.length)) {
+    const err = new Error(`incomplete:${tickets.length}/${annonces.tickets}`)
+    err.code = 'REPORT_INCOMPLETE'
+    throw err
+  }
+
+  return {
+    tickets,
+    lines,
+    profiles: d?.profiles || [],
+    meetingLinks: d?.meetingLinks || [],
+    costEditedIds: d?.costEditedIds || [],
+    referentials: {
+      departments: d?.referentials?.departments || [],
+      categories:  d?.referentials?.categories  || [],
+      plants:      d?.referentials?.plants      || [],
+    },
+    loadedAt: d?.loadedAt || new Date().toISOString(),
+  }
+}
+
 export async function fetchReportDataset({ onProgress } = {}) {
+  if (usesApi('dataset')) return fetchReportDatasetParApi()
+
   const progress = (step, loaded, total = null) => onProgress?.({ step, loaded, total })
 
   // Nombre attendu d'occurrences : vérifié après chargement pour ne jamais

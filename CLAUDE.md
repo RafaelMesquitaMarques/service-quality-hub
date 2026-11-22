@@ -309,6 +309,17 @@ logic with no database dependency (`npm run test:api`):
   confirmed in the screen, which then passes `allowEmpty`. Found on the way:
   the plant list — the grid's **columns** — swallowed its read error, and
   saving, which *replaces* the year, then wiped every per-plant amount.
+- **Tableau de bord** and **jeu de données** (2026-11-22) stay **inside
+  `api.js`** instead of getting their own adapter: they build on `ticketApi`
+  and `fetchOccurrenceLines`, which live there, so moving them out would only
+  create an import cycle. One request replaces about twelve (1 428 occurrences
+  + 1 360 lines in 286 ms) and about fifteen (2 574 + 2 828 in 467 ms). The
+  dashboard **scope** and the fiscal-year rule stay client-side on purpose —
+  putting them in the route would be a second definition to keep in step.
+  `verify:routes` reads the column lists **out of `api.js` itself**
+  (`REPORT_TICKET_COLS`, `REPORT_LINE_COLS`, `LINE_AGG_COLS`) and checks the
+  server returns every one of them: a missing column answers 200 just like a
+  present one, and the reports engine would render it blank without a word.
 - **Réunions** is the first screen where the switch **removes** requests:
   `GET /api/meetings/:id` returns the meeting, its agenda and its actions at
   once, so one query replaces two and carries one error state. It needed one
@@ -389,9 +400,12 @@ nothing answers 404, never 200.
 
 **Client** (`client/.env.local`): `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_API_URL`, `VITE_API_AREAS`
 
-`VITE_API_AREAS` is the **front switch**: a comma-separated list of screens
-that go through the API layer (`registries`, or `all`), empty by default so
-nothing changes. Never key the switch off `VITE_API_URL` alone — it is
+`VITE_API_AREAS` is the **front switch**: a comma-separated list of areas that
+go through the API layer, empty by default so nothing changes. Five exist —
+`registries`, `revenue`, `meetings`, `dashboard`, `dataset` — plus `all`.
+An area is a set of tables, not a screen: Référentiels covers two areas, and
+Réunions is half on `meetings` and half still on Supabase (its occurrences and
+lines belong to the area that has not switched yet). Never key the switch off `VITE_API_URL` alone — it is
 already set in production, to a Railway deployment that fails on every commit.
 See `docs/migration-azure/05-bascule-du-front.md`.
 
