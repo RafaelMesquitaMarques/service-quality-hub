@@ -29,8 +29,10 @@ contre la vraie base sans rien y changer : `npm run verify:repository`
 `npm run verify:routes` (aucune écriture — les requêtes de modification
 envoyées sont celles qui doivent être refusées).
 
-**Le front n'appelle encore AUCUN de ces endpoints.** La bascule se fera écran
-par écran, après.
+**La bascule du front a commencé** : les référentiels passent par la couche
+API dès que `VITE_API_AREAS` les nomme, les autres écrans restent sur
+Supabase. Voir [05-bascule-du-front.md](05-bascule-du-front.md) — l'ordre des
+écrans, le drapeau, et ce qui bloque (où tourne le serveur Express).
 
 ## Où vivent les appels
 

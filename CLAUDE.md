@@ -21,6 +21,11 @@ npm run build
 # Tests of the Reports module engine (filters, aggregations, xlsx/csv export, permissions, i18n)
 npm run test:reports
 
+# Tests of the browser's HTTP plumbing towards the API layer (url building,
+# session token, multipart, error mapping, the VITE_API_AREAS flag). Pure:
+# fetch is injected, no browser and no server needed.
+npm run test:http
+
 # Tests of the Dashboard calculations (event = line, cost rule, YoY to date, SC%, fiscal calendar)
 npm run test:dashboard
 
@@ -251,6 +256,26 @@ logic with no database dependency (`npm run test:api`):
   original filename survives. HEIC conversion and video normalisation stay
   client-side (`normalizeMediaFile`).
 
+### The front switch (started 2026-11-22)
+
+- `client/src/services/http.js` — **pure** HTTP plumbing: url building,
+  session token, error mapping. No Vite, no Supabase, so `npm run test:http`
+  covers it with an injected `fetch`. Three traps it handles: a file upload
+  carries **no** `Content-Type` (the browser must set the boundary itself),
+  empty query params are **omitted** (`?fiscal_year=` would be read as a
+  value), and an unreachable server gives a readable message instead of
+  "Failed to fetch".
+- `client/src/services/apiClient.js` — the wiring (base url, token, flag).
+  The token comes from the **Supabase** session, which stays the authentication
+  authority: `requireAuth` verifies that same token with `JWT_SECRET`. That
+  is what lets screens switch one at a time without touching sign-in.
+- `client/src/services/registriesApi.js` — one adapter per area; both paths
+  return the same shape, so the screen never knows which one it used.
+- **Référentiels** is the first screen switched. With the flag on, deleting an
+  entry still in use answers **409** instead of succeeding silently — and the
+  screen now shows the server's message, where both mutations used to throw it
+  away behind `t('common.error')`.
+
 Design notes and the endpoint inventory live in `docs/migration-azure/`.
 Target engine is **SQL Server** (see `docs/migration-azure/`). Its collation is
 case-insensitive but **codepage 1252, not UTF-8** — so every text column must be
@@ -262,7 +287,13 @@ nothing answers 404, never 200.
 
 ## Environment variables
 
-**Client** (`client/.env.local`): `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_API_URL`
+**Client** (`client/.env.local`): `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_API_URL`, `VITE_API_AREAS`
+
+`VITE_API_AREAS` is the **front switch**: a comma-separated list of screens
+that go through the API layer (`registries`, or `all`), empty by default so
+nothing changes. Never key the switch off `VITE_API_URL` alone — it is
+already set in production, to a Railway deployment that fails on every commit.
+See `docs/migration-azure/05-bascule-du-front.md`.
 
 **Server** (`server/.env`): `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `JWT_SECRET`, `CORS_ORIGIN`, `PORT`, `DATABASE_URL`, `PHOTO_STORAGE_ROOT`
 

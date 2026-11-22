@@ -2,6 +2,9 @@ import { useState, useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '../../services/supabase'
+// Premier ecran branche sur la couche API. Le chemin est choisi par le
+// drapeau VITE_API_AREAS ; sans lui, tout passe par Supabase comme avant.
+import { registriesApi } from '../../services/registriesApi'
 import { revenueApi, FISCAL_MONTH_ORDER, CURRENT_FISCAL_YEAR } from '../../services/api'
 import { useThemeStore } from '../../store/themeStore'
 import { PageHeader, Spinner } from '../../components/ui'
@@ -26,14 +29,8 @@ function EntityModal({ config, entity, onClose }) {
     try {
       const payload = { active: form.active }
       config.fields.forEach(f => { payload[f.key] = form[f.key] === '' ? null : form[f.key] })
-      if (isEdit) {
-        const { error } = await supabase.from(config.table)
-          .update({ ...payload, updated_at: new Date().toISOString() }).eq('id', entity.id)
-        if (error) throw error
-      } else {
-        const { error } = await supabase.from(config.table).insert(payload)
-        if (error) throw error
-      }
+      if (isEdit) await registriesApi.update(config.table, entity.id, payload)
+      else await registriesApi.create(config.table, payload)
       toast.success(t('common.save'))
       onClose(true)
     } catch (e) {
@@ -86,11 +83,7 @@ function EntityManager({ config }) {
 
   const { data: rows, isLoading } = useQuery({
     queryKey: [config.queryKey],
-    queryFn: async () => {
-      const { data, error } = await supabase.from(config.table).select('*').order('name')
-      if (error) throw error
-      return data
-    },
+    queryFn: () => registriesApi.list(config.table),
   })
 
   const invalidate = () => {
@@ -99,21 +92,22 @@ function EntityManager({ config }) {
   }
 
   const toggleMut = useMutation({
-    mutationFn: async ({ id, active }) => {
-      const { error } = await supabase.from(config.table).update({ active }).eq('id', id)
-      if (error) throw error
-    },
+    mutationFn: ({ id, active }) => registriesApi.update(config.table, id, { active }),
     onSuccess: () => { invalidate(); toast.success(t('common.save')) },
-    onError: () => toast.error(t('common.error')),
+    // Le message du serveur plutot qu un « une erreur est survenue » : c est
+    // lui qui dit pourquoi.
+    onError: (e) => toast.error(e?.message || t('common.error')),
   })
 
   const deleteMut = useMutation({
-    mutationFn: async (id) => {
-      const { error } = await supabase.from(config.table).delete().eq('id', id)
-      if (error) throw error
-    },
+    mutationFn: (id) => registriesApi.remove(config.table, id),
     onSuccess: () => { invalidate(); toast.success(t('common.save')) },
-    onError: () => toast.error(t('common.error')),
+    // Avec la couche API, supprimer une entree encore utilisee repond 409 avec
+    // le detail : « « Client » est encore utilise par 449 occurrence(s), 188
+    // ligne(s)… Desactivez l entree plutot ». Ce message EST la reponse —
+    // l avaler derriere « une erreur est survenue » le rendrait inutile, et
+    // c est long a lire, d ou la duree.
+    onError: (e) => toast.error(e?.message || t('common.error'), { duration: 8000 }),
   })
 
   const close = (changed) => { setShowModal(false); setEditing(null); if (changed) invalidate() }

@@ -468,6 +468,65 @@ async function main() {
       }
     }
 
+    console.log('\n16. La plomberie du NAVIGATEUR contre ce serveur')
+    //
+    // On charge ici le module que le navigateur utilise vraiment —
+    // client/src/services/http.js — et on le fait parler au serveur qui tourne
+    // dans ce processus. Les tests de ce module injectent un faux fetch ; ce
+    // bloc-ci verifie la seule chose qu un faux ne peut pas dire : que les deux
+    // moities se comprennent. Aucune ecriture n aboutit.
+    const http = await import('file://' + path.resolve(__dirname, '..', '..', 'client', 'src', 'services', 'http.js'))
+
+    const clientHttp = http.createHttpClient({
+      baseUrl: RACINE.replace(/\/api$/, ''),
+      getToken: async () => jeton('admin'),
+    })
+
+    const listeClient = await clientHttp.get('/api/brands')
+    verifier('le client lit une liste au travers de sa propre plomberie',
+      Array.isArray(listeClient && listeClient.entries), `${listeClient?.total} marque(s)`)
+
+    const usinesClient = await clientHttp.get('/api/plants', { active: 'true', vide: '' })
+    verifier('les parametres vides sont omis, le serveur repond',
+      Array.isArray(usinesClient && usinesClient.entries), `${usinesClient?.total} usine(s)`)
+
+    // Un refus du serveur doit arriver en ApiError, avec son statut ET son
+    // message — c est ce que l ecran affiche.
+    const clientManager = http.createHttpClient({
+      baseUrl: RACINE.replace(/\/api$/, ''),
+      getToken: async () => jeton('manager'),
+    })
+    try {
+      await clientManager.post('/api/brands', { name: 'refuse' })
+      verifier('un refus arrive en ApiError', false, 'aucune erreur levee')
+    } catch (e) {
+      verifier('un refus arrive en ApiError, avec statut et message',
+        e instanceof http.ApiError && e.status === 403 && e.isRefusal && /Action refus/.test(e.message),
+        `${e.status} — ${e.message}`)
+    }
+
+    try {
+      await clientHttp.get('/api/brands/' + UUID_RIEN)
+      verifier('un 404 arrive en ApiError', false, 'aucune erreur levee')
+    } catch (e) {
+      verifier('un 404 arrive en ApiError', e instanceof http.ApiError && e.status === 404,
+        String(e.status))
+    }
+
+    // Le cas qui nous attend vraiment : VITE_API_URL pointe aujourd hui vers un
+    // deploiement Railway qui echoue a chaque commit.
+    const clientMort = http.createHttpClient({
+      baseUrl: 'http://127.0.0.1:1', getToken: async () => null,
+    })
+    try {
+      await clientMort.get('/api/brands')
+      verifier('un serveur injoignable arrive en ApiError', false, 'aucune erreur levee')
+    } catch (e) {
+      verifier('un serveur injoignable donne un message lisible, pas « Failed to fetch »',
+        e instanceof http.ApiError && e.status === 0 && /n'a pas r/.test(e.message),
+        e.message.slice(0, 60))
+    }
+
     console.log(`\n${echecs === 0 ? 'TOUT PASSE' : echecs + ' ECHEC(S)'}`)
   } finally {
     serveur.close()
