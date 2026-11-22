@@ -32,6 +32,8 @@ const { ConflictError } = require('../src/errors')
 // Ce script construit son instance Knex lui-meme, donc getKnex() ne passe pas
 // par la : il faut poser le decodeur des colonnes DATE a la main.
 const { configurerTypesPg } = require('../src/db/knex')
+const { registryRepository } = require('../src/registries/repository')
+const registries = require('../src/registries/registries')
 
 function connectionString() {
   if (process.env.DATABASE_URL) return process.env.DATABASE_URL
@@ -413,6 +415,79 @@ async function main() {
       Number((await db('meetings').where({ meeting_date: DATE_SONDE }).count({ n: '*' }).first()).n) === 0)
     verifier('aucune action sonde n a survecu au rollback',
       Number((await db('meeting_actions').where('text', 'like', 'Action ' + SONDE + '%').count({ n: '*' }).first()).n) === 0)
+
+    // ── 10. Referentiels : unicite du nom et usages, annules ────────────────
+    //
+    // Deux regles que la BASE ne porte pas : aucune des cinq tables n a de
+    // contrainte d unicite sur `name`, et les occurrences referencent ces
+    // entrees PAR LEUR NOM, dans des colonnes texte, sans cle etrangere.
+    console.log('\n10. Referentiels : doublons et suppressions protegees — annules')
+    try {
+      await db.transaction(async (trx) => {
+        const repo = registryRepository(trx)
+        const NOM_SONDE = 'SONDE ' + Date.now()
+
+        const { entry } = await registries.createEntry({
+          repo, cle: 'brands', payload: { name: NOM_SONDE },
+        })
+        verifier('la marque est creee', !!entry && !!entry.id)
+        verifier('active vaut vrai par defaut', entry.active === true)
+
+        // findByName passe par lower() des deux cotes : PostgreSQL est sensible
+        // a la casse, SQL Server ne l est pas. C est le seul SQL propre au
+        // dialecte de cette tranche.
+        try {
+          await registries.createEntry({ repo, cle: 'brands', payload: { name: NOM_SONDE.toLowerCase() } })
+          verifier('un doublon de casse differente est refuse (409)', false, 'aucune erreur levee')
+        } catch (e) {
+          verifier('un doublon de casse differente est refuse (409)',
+            e instanceof ConflictError && e.status === 409, `${e.name} ${e.status || ''}`)
+        }
+
+        verifier('une marque sonde, inutilisee, se supprime',
+          !!(await registries.deleteEntry({ repo, cle: 'brands', id: entry.id })).entry)
+
+        throw new Error('__ROLLBACK_VOULU__')
+      })
+    } catch (e) { if (e.message !== '__ROLLBACK_VOULU__') throw e }
+
+    verifier('aucune marque sonde n a survecu au rollback',
+      Number((await db('brands').where('name', 'like', 'SONDE %').count({ n: '*' }).first()).n) === 0)
+
+    // Le controle d usage, sur un departement reellement utilise.
+    const deptUtilise = await db('tickets')
+      .whereNotNull('department')
+      .groupBy('department').select('department')
+      .count({ n: '*' }).orderBy('n', 'desc').first()
+
+    if (!deptUtilise) {
+      console.log('  (aucun departement utilise — bloc saute)')
+    } else {
+      const ligne = await db('departments').whereRaw('lower(??) = lower(?)', ['name', deptUtilise.department]).first('id', 'name')
+      if (!ligne) {
+        console.log(`  (« ${deptUtilise.department} » n est pas dans le referentiel — bloc saute)`)
+      } else {
+        console.log(`   temoin : « ${ligne.name} », ${deptUtilise.n} occurrence(s)`)
+        try {
+          await db.transaction(async (trx) => {
+            const repo = registryRepository(trx)
+            try {
+              await registries.deleteEntry({ repo, cle: 'departments', id: ligne.id })
+              verifier('supprimer un departement utilise est refuse (409)', false, 'LA SUPPRESSION EST PASSEE')
+            } catch (e) {
+              verifier('supprimer un departement utilise est refuse (409)',
+                e instanceof ConflictError && e.status === 409, e.message.slice(0, 80))
+            }
+            verifier('le departement est toujours la',
+              !!(await trx('departments').where({ id: ligne.id }).first('id')))
+            throw new Error('__ROLLBACK_VOULU__')
+          })
+        } catch (e) { if (e.message !== '__ROLLBACK_VOULU__') throw e }
+
+        verifier('et toujours la hors transaction',
+          !!(await db('departments').where({ id: ligne.id }).first('id')))
+      }
+    }
 
     console.log(`\n${echecs === 0 ? 'TOUT PASSE' : echecs + ' ECHEC(S)'}`)
   } finally {

@@ -15,6 +15,8 @@ const adminRoutes   = require('./routes/admin')
 // Cohabite avec ticketRoutes, qui passe encore par la clé de service.
 const occurrenceRoutes = require('./routes/occurrences')
 const meetingApiRoutes = require('./routes/meetings-api')
+// Les cinq referentiels, montes chacun sur son adresse (voir monterRegistres).
+const { monterRegistres } = require('./routes/registries')
 
 const app = express()
 
@@ -38,6 +40,7 @@ app.use('/api/import',         importRoutes)
 app.use('/api/admin',          adminRoutes)
 app.use('/api/occurrences',    occurrenceRoutes)
 app.use('/api/meetings',       meetingApiRoutes)
+monterRegistres(app)
 
 // Global error handler
 app.use((err, req, res, next) => {

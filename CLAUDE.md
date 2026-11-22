@@ -147,6 +147,18 @@ logic with no database dependency (`npm run test:api`):
   at `/api/meetings`; the old service-key module moved to
   `/api/legacy/meetings` — nothing calls it, the browser talks to Supabase.
 
+- `server/src/registries/` — the five reference tables (`plants`, `brands`,
+  `departments`, `categories`, `clients`), one module for all five, mounted
+  at `/api/<name>`. Everyone reads, **only admins write**. Two rules live here
+  because the database does not carry them: **no duplicate name** (no table has
+  a UNIQUE constraint on `name`; the check is case-insensitive via `lower()`
+  on both sides, since PostgreSQL is case-sensitive and SQL Server is not), and
+  **no deleting an entry still in use** — occurrences reference these by
+  **name** in text columns, not by foreign key, so a delete silently orphans
+  them (the `Client` department alone is used by 449 occurrences and 188
+  lines). The answer is 409 with the counts, pointing at the deactivate button;
+  `?force=true` overrides.
+
 Design notes and the endpoint inventory live in `docs/migration-azure/`.
 Target engine is **SQL Server** (see `docs/migration-azure/`). Its collation is
 case-insensitive but **codepage 1252, not UTF-8** — so every text column must be

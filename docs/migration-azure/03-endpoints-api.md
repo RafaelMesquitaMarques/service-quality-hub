@@ -140,7 +140,57 @@ GET    /revenue
 PUT    /revenue/:fiscalYear     remplace l'année entière, transactionnel
 ```
 
-### Référentiels
+### Référentiels — **FAIT le 2026-11-22**
+
+```
+GET    /api/<registre>            ?active=true pour les listes déroulantes
+POST   /api/<registre>
+PATCH  /api/<registre>/:id
+DELETE /api/<registre>/:id        ?force=true pour passer outre
+```
+
+où `<registre>` est l'un de `plants`, `brands`, `departments`,
+`categories`, `clients`. Un seul module pour les cinq : même forme, même
+règle — tout le monde lit, **seuls les admins écrivent** (un manager est refusé).
+Une fabrique monte un routeur par clé, pour que l'adresse reste celle de la
+ressource et surtout pour que `requireCan` reçoive un nom de ressource **figé**,
+pris dans le code au montage : si la clé venait de l'URL, l'autorisation se
+déciderait sur une valeur fournie par l'appelant.
+
+Deux règles vivent désormais ici, parce que **la base ne les porte pas** :
+
+**1. Pas deux fois le même nom.** Aucune des cinq tables n'a de contrainte
+d'unicité sur `name`. Deux marques « Foliot » sont donc possibles aujourd'hui,
+et elles apparaissent deux fois dans toutes les listes déroulantes, qui sont
+alimentées par la base. Le contrôle est **insensible à la casse** — `lower()`
+des deux côtés plutôt que de s'en remettre à la collation, qui est sensible à la
+casse sur PostgreSQL et ne l'est pas sur SQL Server : sans ça, la règle
+changerait de sens au changement de moteur.
+
+**2. On ne supprime pas une entrée encore utilisée.** Les occurrences portent le
+**nom** du département, de l'usine, de la marque — `tickets.department`,
+`occurrence_lines.plant`, `tickets.brand` sont des colonnes texte, pas des
+clés étrangères. Supprimer une entrée ne casse donc rien de visible : elle
+laisse des valeurs orphelines, dans des occurrences qu'aucun filtre ne
+retrouvera plus puisque la liste déroulante ne les propose plus. L'écran
+supprime aujourd'hui sans rien vérifier, derrière un simple `window.confirm`.
+
+Mesuré le 2026-11-22 sur la production : le département « Client » est
+référencé par **449 occurrences et 188 lignes**. Un clic sur la corbeille les
+orphelinait. La réponse est maintenant un 409 qui dit combien, et qui rappelle
+que **désactiver** — le bouton juste à côté dans l'écran — fait ce que
+l'utilisateur voulait sans que l'historique perde son sens.
+
+`?force=true` passe outre, pour le cas assumé d'une entrée créée par erreur et
+déjà utilisée une fois. Les valeurs orphelines restent alors en base, et c'est
+une décision.
+
+Seule exception : `plants` est aussi référencée par une **clé étrangère**
+(`user_profiles.plant_id`, sans `ON DELETE`), donc son usage se compte par
+identifiant et non par nom — là, la suppression échouerait de toute façon, en
+violation de contrainte.
+
+#### L'inventaire d'origine
 ```
 GET|POST /plants  /brands  /departments  /categories  /clients
 PATCH|DELETE  .../:id

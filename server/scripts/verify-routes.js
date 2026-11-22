@@ -80,6 +80,7 @@ async function main() {
 
   // Meme appelant, autre prefixe : la tranche des reunions a sa racine.
   const appelReunion = (chemin, opts = {}) => appel(chemin, { ...opts, racine: RACINE + '/meetings' })
+  const appelRegistre = (cle, chemin, opts = {}) => appel(chemin, { ...opts, racine: RACINE + '/' + cle })
 
   try {
     console.log('1. Authentification')
@@ -212,6 +213,42 @@ async function main() {
       verifier('reunion inconnue en modification : 404',
         (await appelReunion('/' + UUID_RIEN, { role: 'admin', methode: 'PATCH', corps: {} })).status === 404)
     }
+
+    console.log('\n8. Referentiels')
+    //
+    // AUCUNE ecriture. Les suppressions envoyees visent un identifiant qui
+    // n existe pas : elles doivent repondre 404 sans rien toucher. Le refus a
+    // 409 sur une entree utilisee est verifie par verify:repository, en
+    // rollback — l essayer ici supprimerait pour de vrai si le controle etait
+    // casse.
+    const marques = await appelRegistre('brands', '/', { role: 'viewer' })
+    verifier('un viewer lit les marques : 200', marques.status === 200, `${marques.data?.total} marque(s)`)
+    verifier('les marques arrivent triees par nom',
+      (marques.data?.entries || []).every((e, i, t) =>
+        i === 0 || String(t[i - 1].name).localeCompare(String(e.name), 'fr') <= 0))
+
+    const usines = await appelRegistre('plants', '/?active=true', { role: 'cpm' })
+    verifier('le filtre « actives seulement » est applique',
+      usines.status === 200 && (usines.data?.entries || []).every(e => e.active === true),
+      `${usines.data?.total} usine(s) active(s)`)
+
+    for (const cle of ['brands', 'departments', 'categories', 'clients', 'plants']) {
+      verifier(`/api/${cle} repond a la lecture : 200`,
+        (await appelRegistre(cle, '/', { role: 'viewer' })).status === 200)
+    }
+
+    verifier('un viewer ne cree pas de marque : 403',
+      (await appelRegistre('brands', '/', { role: 'viewer', methode: 'POST', corps: {} })).status === 403)
+    verifier('un MANAGER non plus — les referentiels sont reserves aux admins : 403',
+      (await appelRegistre('brands', '/', { role: 'manager', methode: 'POST', corps: {} })).status === 403)
+    verifier('un manager ne supprime pas un departement : 403',
+      (await appelRegistre('departments', '/' + UUID_RIEN, { role: 'manager', methode: 'DELETE' })).status === 403)
+
+    verifier('entree inconnue en modification : 404',
+      (await appelRegistre('brands', '/' + UUID_RIEN,
+        { role: 'admin', methode: 'PATCH', corps: {} })).status === 404)
+    verifier('entree inconnue en suppression : 404',
+      (await appelRegistre('brands', '/' + UUID_RIEN, { role: 'admin', methode: 'DELETE' })).status === 404)
 
     console.log(`\n${echecs === 0 ? 'TOUT PASSE' : echecs + ' ECHEC(S)'}`)
   } finally {
