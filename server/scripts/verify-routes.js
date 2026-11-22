@@ -35,8 +35,14 @@ function colonnesDuNavigateur() {
   const liste = (nom) => {
     const tableau = source.match(new RegExp('const ' + nom + ' = \\[([^\\]]*)\\]'))
     if (tableau) return (tableau[1].match(/'([^']+)'/g) || []).map(s => s.slice(1, -1))
-    const chaine = source.match(new RegExp('const ' + nom + " = '([^']*)'"))
-    if (chaine) return chaine[1].split(',').map(c => c.trim()).filter(Boolean)
+    // Une constante de type chaine, parfois ecrite en plusieurs morceaux
+    // concatenes (LINE_TEXT_COLS tient sur trois lignes) : on recolle les
+    // litteraux avant de decouper sur la virgule.
+    const chaine = source.match(new RegExp('const ' + nom + " = ((?:\\s*\\+?\\s*'[^']*')+)"))
+    if (chaine) {
+      return (chaine[1].match(/'([^']*)'/g) || []).map(s => s.slice(1, -1)).join('')
+        .split(',').map(c => c.trim()).filter(Boolean)
+    }
     throw new Error('constante introuvable dans api.js : ' + nom)
   }
 
@@ -45,6 +51,9 @@ function colonnesDuNavigateur() {
     rapportsLignes: liste('REPORT_LINE_COLS'),
     // `withTitle` ajoute l'intitulé, l'id et l'ordre — voir fetchOccurrenceLines.
     tableauLignes: [...liste('LINE_AGG_COLS'), 'quality_issue', 'id', 'sort_order'],
+    // `withTextFields` : tout ce qu'un utilisateur peut saisir sur une ligne,
+    // ce que la LISTE des occurrences demande pour sa recherche.
+    listeLignesTexte: [...liste('LINE_AGG_COLS'), ...liste('LINE_TEXT_COLS')],
     // Les champs que `buildUnits` et `inDashboardScope` lisent sur l'en-tête
     // (metrics.js). Ceux-là sont nommés à la main : ils ne viennent pas d'une
     // liste de colonnes, le client demandant la vue entière.
@@ -216,6 +225,87 @@ async function main() {
       verifier('ligne appartenant à une autre occurrence : 404',
         (await appel(`/${UUID_RIEN}/lines/${uneLigne.id}`,
           { role: 'admin', methode: 'PATCH', corps: {} })).status === 404)
+    }
+
+    console.log('\n6bis. Lignes de PLUSIEURS occurrences')
+    //
+    // L adresse qui manquait a la bascule : sans elle, la liste des
+    // occurrences ferait une requete par occurrence.
+    const { COLONNES_LIGNES_LISIBLES } = require('../src/occurrences/repository')
+
+    // La liste du code doit etre celle de la table. Une colonne ajoutee a la
+    // table sans etre ajoutee ici serait illisible, et un ecran se viderait.
+    const colonnesReelles = (await db('information_schema.columns')
+      .where({ table_name: 'occurrence_lines' })
+      .select('column_name')).map(c => c.column_name).sort()
+    const colonnesCode = [...COLONNES_LIGNES_LISIBLES].sort()
+    verifier('les colonnes lisibles sont celles de la table',
+      JSON.stringify(colonnesReelles) === JSON.stringify(colonnesCode),
+      `table ${colonnesReelles.length} / code ${colonnesCode.length}`)
+
+    if (!uneLigne) {
+      console.log('  (aucune ligne en base — bloc saute)')
+    } else {
+      // Si /:id attrapait « lines », la garde uuid rendrait 404 sans rien dire.
+      const masse = await appel(
+        `/lines?occurrence_ids=${uneLigne.occurrence_id}&columns=occurrence_id,cost_approx`,
+        { role: 'viewer' })
+      verifier('/lines n est PAS capte par la route /:id',
+        masse.status === 200 && Array.isArray(masse.data?.lines),
+        `statut ${masse.status}, ${masse.data?.total} ligne(s)`)
+      verifier('les lignes rendues sont bien celles demandees',
+        (masse.data?.lines || []).every(l => l.occurrence_id === uneLigne.occurrence_id))
+      verifier('et elles ne portent QUE les colonnes demandees',
+        (masse.data?.lines || []).every(l =>
+          JSON.stringify(Object.keys(l).sort()) === JSON.stringify(['cost_approx', 'occurrence_id'])),
+        Object.keys(masse.data?.lines?.[0] || {}).join(', '))
+
+      // Les trois jeux de colonnes que le navigateur demande vraiment.
+      const colClient = colonnesDuNavigateur()
+      for (const [nom, liste] of [
+        ['les colonnes du tableau de bord', colClient.tableauLignes],
+        ['les colonnes des rapports', colClient.rapportsLignes],
+        ['les colonnes de recherche de la liste', colClient.listeLignesTexte],
+      ]) {
+        const r = await appel(
+          `/lines?occurrence_ids=${uneLigne.occurrence_id}&columns=${liste.join(',')}`,
+          { role: 'viewer' })
+        verifier(`${nom} sont acceptees : 200`, r.status === 200,
+          `${liste.length} colonnes — ${r.status === 200 ? 'ok' : r.data?.error}`)
+      }
+
+      verifier('une colonne inconnue : 400, en le disant',
+        (await appel(`/lines?occurrence_ids=${uneLigne.occurrence_id}&columns=mot_de_passe`,
+          { role: 'viewer' })).status === 400)
+      verifier('un identifiant mal forme : 400, pas 500',
+        (await appel('/lines?occurrence_ids=pas-un-uuid', { role: 'viewer' })).status === 400)
+      verifier('trop d identifiants : 400, explicitement',
+        (await appel('/lines?occurrence_ids=' +
+          Array.from({ length: 201 }, () => UUID_RIEN).join(','), { role: 'viewer' })).status === 400)
+      const vide = await appel('/lines', { role: 'viewer' })
+      verifier('aucun identifiant : 200 et liste vide, pas une erreur',
+        vide.status === 200 && vide.data?.total === 0)
+
+      // La piste d'audit : c'est le journal que cette couche ECRIT desormais.
+      // Le laisser lire par Supabase aurait fait d un ecran la moitie d une
+      // bascule.
+      const journal = await appel(`/${uneLigne.occurrence_id}/history`, { role: 'viewer' })
+      verifier('un viewer lit la piste d audit : 200',
+        journal.status === 200 && Array.isArray(journal.data?.history),
+        `${journal.data?.total} entree(s)`)
+      // La forme imbriquee est celle que PostgREST rend, et celle que l ecran
+      // lit. Une entree sans auteur (import historique) garde null — une
+      // jointure INTERNE les ferait disparaitre du journal.
+      verifier('chaque entree porte son auteur, ou null',
+        (journal.data?.history || []).every(h =>
+          h.changed_by_profile === null ||
+          typeof h.changed_by_profile?.full_name === 'string'),
+        `${(journal.data?.history || []).filter(h => h.changed_by_profile === null).length} sans auteur`)
+      verifier('la plus recente en premier',
+        (journal.data?.history || []).every((h, i, t) =>
+          i === 0 || String(t[i - 1].changed_at) >= String(h.changed_at)))
+      verifier('occurrence inconnue : 404, pas un journal vide',
+        (await appel(`/${UUID_RIEN}/history`, { role: 'admin' })).status === 404)
     }
 
     console.log('\n7. Reunions')

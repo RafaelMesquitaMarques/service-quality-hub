@@ -517,6 +517,8 @@ PATCH|DELETE  .../:id
 ```
 GET    /meetings                                 liste paginée
 POST   /meetings                                 409 si la date est déjà prise
+GET    /occurrences/lines                        lignes de PLUSIEURS occurrences, AVANT /:id
+GET    /occurrences/:id/history                  la piste d'audit, auteur compris
 GET    /meetings/links                           tous les liens, AVANT /:id
 GET    /meetings/:id                             réunion + ordre du jour + actions
 PATCH  /meetings/:id                             les notes, presque toujours

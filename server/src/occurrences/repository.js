@@ -24,6 +24,25 @@ const HISTORY = 'ticket_history'
 const LINES = 'occurrence_lines'
 const PHOTOS = 'ticket_photos'
 
+/**
+ * Les colonnes d'`occurrence_lines` qu'une lecture a le droit de demander.
+ *
+ * Une liste écrite, et pas « tout ce que la table porte » : la colonne
+ * demandée entre dans un SELECT, elle ne peut pas venir telle quelle de la
+ * requête. Et pas `select('*')` non plus : la liste des occurrences charge
+ * les lignes de plus de mille occurrences, où chaque colonne se paie.
+ *
+ * `verify:routes` la compare au catalogue de la base. Une colonne ajoutée à
+ * la table sans être ajoutée ici serait illisible — autant que le contrôle le
+ * dise, plutôt qu'un écran se vide.
+ */
+const COLONNES_LIGNES_LISIBLES = Object.freeze([
+  'id', 'occurrence_id', 'line_item', 'foliot_id', 'quality_issue', 'plant',
+  'affected_qty', 'cost_approx', 'cost_final', 'categories', 'sort_order',
+  'created_at', 'updated_at', 'department', 'description', 'root_cause',
+  'total_qty', 'completion_type', 'corrective_action', 'ref_so',
+  'cost_furniture', 'cost_freight', 'cost_install', 'supplier_credit',
+])
 function occurrenceRepository(trx) {
   return {
     /**
@@ -112,6 +131,47 @@ function occurrenceRepository(trx) {
         .orderBy('id', 'asc')
     },
 
+    /**
+     * Les lignes de PLUSIEURS occurrences, pour les écrans qui en affichent
+     * une liste. Sans elle, la liste des occurrences ferait une requête par
+     * occurrence — mille quatre cents requêtes pour un exercice.
+     *
+     * Les colonnes sont choisies par l'appelant parce que la largeur se paie à
+     * chaque ligne : la liste des occurrences veut tout ce qu'on peut saisir
+     * (pour la recherche), le tableau de bord six colonnes. Elles sont
+     * validées par la route contre `COLONNES_LIGNES_LISIBLES` avant d'arriver
+     * ici — une colonne demandée entre dans un SELECT.
+     *
+     * Trié comme `findLines` : l'ordre des lignes sous une occurrence est
+     * celui que l'écran montre.
+     */
+    /**
+     * La piste d'audit d'une occurrence, la plus récente d'abord, avec le nom
+     * de l'auteur.
+     *
+     * La jointure est à GAUCHE : l'import historique a écrit des entrées sans
+     * auteur, et une jointure interne les ferait simplement disparaître du
+     * journal — le pire comportement possible pour un journal.
+     */
+    async findHistory(occurrenceId) {
+      return trx(HISTORY)
+        .leftJoin('user_profiles', 'user_profiles.id', `${HISTORY}.changed_by`)
+        .where(`${HISTORY}.ticket_id`, occurrenceId)
+        .orderBy(`${HISTORY}.changed_at`, 'desc')
+        .orderBy(`${HISTORY}.id`, 'desc')
+        .select(`${HISTORY}.*`, 'user_profiles.full_name as changed_by_full_name')
+    },
+
+    async findLinesForOccurrences(occurrenceIds, colonnes) {
+      if (!occurrenceIds || occurrenceIds.length === 0) return []
+      return trx(LINES)
+        .whereIn('occurrence_id', occurrenceIds)
+        .orderBy('occurrence_id', 'asc')
+        .orderBy('sort_order', 'asc')
+        .orderBy('id', 'asc')
+        .select(colonnes)
+    },
+
     /** Instantané d'une ligne avant modification, verrou compris (cf. findById). */
     async findLineById(id) {
       const row = await trx(LINES).where({ id }).forUpdate().first()
@@ -158,4 +218,4 @@ function occurrenceRepository(trx) {
   }
 }
 
-module.exports = { occurrenceRepository, TABLE, VIEW, HISTORY, LINES, PHOTOS }
+module.exports = { occurrenceRepository, TABLE, VIEW, HISTORY, LINES, PHOTOS, COLONNES_LIGNES_LISIBLES }

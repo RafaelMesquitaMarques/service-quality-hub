@@ -19,8 +19,49 @@ export { getFiscalYear, getFiscalMonth, currentFiscalYear, FISCAL_MONTH_ORDER } 
 export const CURRENT_FISCAL_YEAR = currentFiscalYear()
 
 // ─── Ticket API ─────────────────────────────────────────────────────────────
+//
+// Zone `occurrences` : le cœur, et le dernier gros morceau de la bascule.
+// Les LECTURES sont branchées ; les écritures (création, modification,
+// suppression, lignes) suivront — elles déplacent aussi la piste d'audit, que
+// le navigateur écrit encore aujourd'hui.
+const ZONE_OCCURRENCES = 'occurrences'
+
+// Nombre d'occurrences dont on demande les lignes en une fois. Même découpe
+// que du côté Supabase, et pour la même raison : une adresse qui porte des
+// centaines d'identifiants dépasse ce que les serveurs acceptent. Le serveur
+// refuse d'ailleurs explicitement au-delà de 200, pour que la limite se voie.
+const LOT_IDS = 150
+
 export const ticketApi = {
   list: async (params = {}) => {
+    const fyDemandee = params.fiscal_year !== undefined ? params.fiscal_year : CURRENT_FISCAL_YEAR
+
+    if (usesApi(ZONE_OCCURRENCES)) {
+      // Le serveur pagine (1000 au plus) et ANNONCE le total : on boucle
+      // jusqu'à l'avoir, exactement comme le navigateur bouclait sur
+      // `.range()`. L'appelant veut tout — la liste affiche un exercice
+      // entier et filtre en mémoire.
+      const filtres = {}
+      if (fyDemandee !== 'all' && fyDemandee !== null) filtres.fiscal_year = fyDemandee
+      for (const champ of ['status', 'plant', 'brand', 'department', 'search', 'date_from', 'date_to']) {
+        if (params[champ]) filtres[champ] = params[champ]
+      }
+
+      const PAGE_API = 1000
+      const tickets = []
+      for (;;) {
+        const reponse = await api.get('/api/occurrences',
+          { ...filtres, limit: PAGE_API, offset: tickets.length })
+        const lot = reponse?.occurrences || []
+        tickets.push(...lot)
+        // `lot.length < PAGE_API` couvre aussi le lot vide : jamais de boucle
+        // infinie, même si le total annoncé était faux.
+        if (lot.length < PAGE_API) break
+        if (tickets.length >= Number(reponse?.total ?? tickets.length)) break
+      }
+      return { data: { tickets, total: tickets.length } }
+    }
+
     // PostgREST plafonne à 1000 lignes par requête : on pagine avec .range()
     // jusqu'à tout récupérer (sinon la liste s'arrête à 1000). Tri secondaire
     // sur id pour une pagination déterministe (issue_reception_date n'est pas unique).
@@ -31,8 +72,7 @@ export const ticketApi = {
         .order('issue_reception_date', { ascending: false })
         .order('id', { ascending: true })
 
-      const fy = params.fiscal_year !== undefined ? params.fiscal_year : CURRENT_FISCAL_YEAR
-      if (fy !== 'all' && fy !== null) query = query.eq('fiscal_year', fy)
+      if (fyDemandee !== 'all' && fyDemandee !== null) query = query.eq('fiscal_year', fyDemandee)
 
       if (params.status)     query = query.eq('status', params.status)
       if (params.plant)      query = query.eq('plant', params.plant)
@@ -56,6 +96,10 @@ export const ticketApi = {
   },
 
   get: async (id) => {
+    if (usesApi(ZONE_OCCURRENCES)) {
+      const reponse = await api.get(`/api/occurrences/${id}`)
+      return { data: reponse?.occurrence }
+    }
     const { data, error } = await supabase
       .from('tickets_with_cost')
       .select('*')
@@ -65,7 +109,29 @@ export const ticketApi = {
     return { data }
   },
 
-  create: async (payload) => {
+  /**
+   * Crée une occurrence, et ses lignes si on en passe.
+   *
+   * Sur le chemin de la couche API, l'en-tête ET les lignes tiennent dans une
+   * seule transaction. Les trois écrans qui créent une occurrence (TicketModal,
+   * MobileTicketForm, MobileNewOccurrence) enchaînent aujourd'hui des
+   * insertions indépendantes : une panne entre les deux laisse une occurrence
+   * vide en base.
+   */
+  create: async (payload, lines = null) => {
+    if (usesApi(ZONE_OCCURRENCES)) {
+      // Les champs fiscaux ne partent pas : la base les calcule (sur SQL Server
+      // ce sont des colonnes CALCULÉES — les écrire est une erreur), et le
+      // service les refuse de toute façon. `created_by` non plus : il vient de
+      // la session, sinon une requête pourrait s'attribuer la paternité d'une
+      // occurrence — et donc, par la règle « le créateur modifie la sienne »,
+      // le droit de la modifier.
+      const { fiscal_year, fiscal_month, date_yyyy_mm, created_by, ...entete } = payload
+      const corps = Array.isArray(lines) ? { ...entete, lines } : entete
+      const reponse = await api.post('/api/occurrences', corps)
+      return { data: reponse?.occurrence, lines: reponse?.lines || [] }
+    }
+
     const enriched = { ...payload }
     if (payload.date_yyyy_mm) {
       enriched.fiscal_year  = getFiscalYear(payload.date_yyyy_mm)
@@ -73,10 +139,34 @@ export const ticketApi = {
     }
     const { data, error } = await supabase.from('tickets').insert(enriched).select().single()
     if (error) throw error
-    return { data }
+
+    // Les lignes, en une seconde requête : c'est précisément ce que la
+    // transaction de la couche API remplace.
+    let creees = []
+    if (Array.isArray(lines) && lines.length > 0) {
+      const { data: lignes, error: errLignes } = await supabase.from('occurrence_lines')
+        .insert(lines.map((l, i) => ({ ...l, occurrence_id: data.id, sort_order: l.sort_order ?? i })))
+        .select()
+      if (errLignes) throw errLignes
+      creees = lignes || []
+    }
+    return { data, lines: creees }
   },
 
   update: async (id, payload) => {
+    if (usesApi(ZONE_OCCURRENCES)) {
+      // Le serveur prend l'instantané, écrit, et journalise DANS LA MÊME
+      // transaction. Surtout ne pas appeler `logTicketHistory` ici : ce serait
+      // une deuxième entrée pour la même modification — et surtout l'audit
+      // écrit par la partie auditée, ce que cette tranche existe pour corriger.
+      //
+      // Une écriture qui ne touche aucune ligne répond 404, elle ne répond
+      // jamais 200 : c'est la règle qui manquait au navigateur, où un UPDATE
+      // refusé ne levait rien.
+      const reponse = await api.patch(`/api/occurrences/${id}`, payload)
+      return { data: reponse?.occurrence }
+    }
+
     // Snapshot avant écriture — pour tracer chaque champ modifié (piste d'audit).
     let before = null
     try {
@@ -100,6 +190,45 @@ export const ticketApi = {
 
     await logTicketHistory(id, before, payload)
     return { data }
+  },
+
+  /**
+   * Supprime une occurrence.
+   *
+   * Les deux chemins diffèrent sur l'ORDRE, et c'est voulu. Le navigateur
+   * efface les fichiers d'abord, puis les enregistrements : si la suppression
+   * échoue ensuite, l'occurrence reste avec des vignettes cassées. Le serveur
+   * fait l'inverse — les enregistrements dans une transaction, les fichiers
+   * APRÈS le commit : le pire cas y est un fichier orphelin, qui ne coûte que
+   * de l'espace.
+   *
+   * Et la base cascade déjà (lignes, photos, historique, liens de réunion) :
+   * côté couche API, supprimer l'en-tête suffit. Le chemin Supabase enchaîne
+   * quand même, faute de garantie que la cascade soit permise au client par
+   * les anciennes politiques RLS.
+   */
+  remove: async (id) => {
+    if (usesApi(ZONE_OCCURRENCES)) {
+      await api.del(`/api/occurrences/${id}`)
+      return true
+    }
+
+    const { data: photos } = await supabase.from('ticket_photos').select('path').eq('ticket_id', id)
+    const paths = (photos || []).map(p => p.path).filter(Boolean)
+    if (paths.length) {
+      const { error: stErr } = await supabase.storage.from('ticket-photos').remove(paths)
+      if (stErr) console.warn('Storage cleanup failed:', stErr.message)
+    }
+    await supabase.from('ticket_photos').delete().eq('ticket_id', id)
+    await supabase.from('occurrence_lines').delete().eq('occurrence_id', id)
+    const { data, error } = await supabase.from('tickets').delete().eq('id', id).select('id')
+    if (error) throw error
+    // Sous RLS, un DELETE refusé ne lève rien : il touche zéro ligne. Sans ce
+    // contrôle, l'écran annonçait « supprimé » alors que rien ne l'était.
+    if (!data || data.length === 0) {
+      const e = new Error('nothing_saved'); e.code = 'NOTHING_SAVED'; throw e
+    }
+    return true
   },
 
 }
@@ -230,6 +359,25 @@ export async function syncOccurrenceTitle(occurrenceId) {
 export async function fetchLineCostTotals(occurrenceIds) {
   const ids = [...new Set((occurrenceIds || []).filter(Boolean))]
   const totals = {}
+
+  // Les lignes pas encore chiffrées ne créent pas d'entrée : l'absence de clé
+  // signifie « aucun coût saisi sur les lignes », et l'appelant se replie
+  // alors sur le coût d'en-tête. Un total nul ou négatif (crédit fournisseur
+  // ≥ coûts) reste, lui, une valeur légitime. Cette règle vaut des deux côtés.
+  const cumuler = (lignes) => {
+    for (const l of lignes || []) {
+      if (l.cost_approx == null) continue
+      totals[l.occurrence_id] = (totals[l.occurrence_id] || 0) + Number(l.cost_approx)
+    }
+  }
+
+  if (usesApi(ZONE_OCCURRENCES)) {
+    for (const lot of lotsDIdentifiants(ids)) {
+      cumuler(await lireLignesParApi(lot, ['occurrence_id', 'cost_approx']))
+    }
+    return totals
+  }
+
   const CHUNK = 150, PAGE = 1000
   for (let i = 0; i < ids.length; i += CHUNK) {
     // Paginé dans le lot : PostgREST tronque sans erreur à 1000 lignes.
@@ -241,14 +389,7 @@ export async function fetchLineCostTotals(occurrenceIds) {
         .order('id', { ascending: true })
         .range(from, from + PAGE - 1)
       if (error) throw error
-      for (const l of data || []) {
-        // Les lignes pas encore chiffrées ne créent pas d'entrée : l'absence de
-        // clé signifie « aucun coût saisi sur les lignes » et l'appelant peut
-        // alors se replier sur le coût de l'en-tête. Un total nul ou négatif
-        // (crédit fournisseur ≥ coûts) reste, lui, une valeur légitime.
-        if (l.cost_approx == null) continue
-        totals[l.occurrence_id] = (totals[l.occurrence_id] || 0) + Number(l.cost_approx)
-      }
+      cumuler(data)
       if (!data || data.length < PAGE) break
     }
   }
@@ -274,11 +415,45 @@ const LINE_TEXT_COLS = 'line_item, foliot_id, quality_issue, description, root_c
 // Chaque lot est lui-même paginé (ORDER BY id + .range) : PostgREST tronque
 // SILENCIEUSEMENT à 1000 lignes par requête — 150 occurrences multi-lignes
 // pourraient un jour dépasser ce plafond.
+/** Les identifiants par lots, pour ne pas fabriquer une adresse démesurée. */
+function lotsDIdentifiants(ids) {
+  const lots = []
+  for (let i = 0; i < ids.length; i += LOT_IDS) lots.push(ids.slice(i, i + LOT_IDS))
+  return lots
+}
+
+/**
+ * Un lot de lignes par la couche API.
+ *
+ * `GET /api/occurrences/lines` prend les identifiants ET les colonnes : la
+ * largeur se paie à chaque ligne, et la liste des occurrences en charge des
+ * milliers. Le serveur valide les colonnes contre celles de la table — une
+ * faute de frappe répond 400 au lieu de rendre une colonne vide.
+ */
+async function lireLignesParApi(ids, colonnes) {
+  if (!ids.length) return []
+  const reponse = await api.get('/api/occurrences/lines', {
+    occurrence_ids: ids.join(','),
+    columns: colonnes.join(','),
+  })
+  return reponse?.lines || []
+}
+
 export async function fetchOccurrenceLines(occurrenceIds, { withTextFields = false, withTitle = false } = {}) {
   const ids = [...new Set((occurrenceIds || []).filter(Boolean))]
   let cols = withTextFields ? `${LINE_AGG_COLS}, ${LINE_TEXT_COLS}` : LINE_AGG_COLS
   if (withTitle && !withTextFields) cols += ', quality_issue'
   if (withTitle) cols += ', id, sort_order'
+
+  if (usesApi(ZONE_OCCURRENCES)) {
+    const colonnes = cols.split(',').map(c => c.trim()).filter(Boolean)
+    const toutes = []
+    for (const lot of lotsDIdentifiants(ids)) {
+      toutes.push(...await lireLignesParApi(lot, colonnes))
+    }
+    return toutes
+  }
+
   const rows = []
   const CHUNK = 150, PAGE = 1000
   for (let i = 0; i < ids.length; i += CHUNK) {

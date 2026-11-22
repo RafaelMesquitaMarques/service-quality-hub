@@ -2,7 +2,10 @@
 import { useState, useRef, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { supabase } from '../../services/supabase'
-import { getFiscalYear, getFiscalMonth } from '../../services/api'
+import { ticketApi, getFiscalYear, getFiscalMonth } from '../../services/api'
+// Les listes deroulantes lisent les referentiels par l'adaptateur : meme
+// table que l'onglet Usines / Marques, meme filtre `active = true`.
+import { registriesApi } from '../../services/registriesApi'
 import { useAuthStore } from '../../store/authStore'
 import { useQuery } from '@tanstack/react-query'
 import Logo from '../../components/Logo'
@@ -33,7 +36,7 @@ export default function MobileTicketForm({ onSubmitted, onClose, asModal }) {
   const { data: plants } = useQuery({
     queryKey: ['plants'],
     queryFn: async () => {
-      const { data } = await supabase.from('plants').select('id,name').eq('active', true).order('name')
+      const data = await registriesApi.list('plants', { activeOnly: true }).catch(() => [])
       return data || []
     },
   })
@@ -64,8 +67,11 @@ export default function MobileTicketForm({ onSubmitted, onClose, asModal }) {
     try {
       const dateYYYYMM = form.issue_reception_date?.slice(0, 7)
 
-      // 1. Créer le ticket
-      const { data: occ, error: occErr } = await supabase.from('tickets').insert({
+      // L'occurrence ET ses lignes par le meme appel : sur le chemin de la
+      // couche API, les deux tiennent dans UNE transaction. C'est le troisieme
+      // ecran qui ecrivait cette sequence a la main, et le troisieme ou une
+      // panne entre les deux insertions laissait une occurrence vide en base.
+      const { data: occ, lines: createdLines } = await ticketApi.create({
         issue_reception_date: form.issue_reception_date,
         date_yyyy_mm:  dateYYYYMM,
         fiscal_year:   getFiscalYear(dateYYYYMM),
@@ -78,19 +84,14 @@ export default function MobileTicketForm({ onSubmitted, onClose, asModal }) {
         plant:         form.plant || null,
         affected_qty:  form.affected_qty ? Number(form.affected_qty) : null,
         total_qty:     form.total_qty    ? Number(form.total_qty)    : null,
-      }).select().single()
-      if (occErr) throw occErr
-
-      // 2. Créer une ligne
-      const { data: line, error: lineErr } = await supabase.from('occurrence_lines').insert({
-        occurrence_id: occ.id,
+      }, [{
         quality_issue: form.quality_issue,
         plant:         form.plant      || null,
         affected_qty:  form.affected_qty ? Number(form.affected_qty) : null,
         total_qty:     form.total_qty    ? Number(form.total_qty)    : null,
         sort_order:    0,
-      }).select().single()
-      if (lineErr) throw lineErr
+      }])
+      const line = createdLines?.[0]
 
       // 3. Upload photos
       for (const photo of photos) {

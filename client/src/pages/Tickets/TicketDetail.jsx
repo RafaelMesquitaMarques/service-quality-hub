@@ -2,7 +2,14 @@ import { useState, useRef, useEffect } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { ticketApi, logLineHistory, logLineEvent, syncOccurrenceTitle } from '../../services/api'
+import { ticketApi } from '../../services/api'
+// Les listes deroulantes lisent les referentiels par l'adaptateur : meme
+// table que l'onglet Usines / Marques, meme filtre `active = true`.
+import { registriesApi } from '../../services/registriesApi'
+// Les ecritures de ligne passent par l'adaptateur : couche API (ecriture,
+// audit et titre dans UNE transaction) ou l'enchainement de trois requetes
+// qu'on faisait ici, selon VITE_API_AREAS.
+import { linesApi, occurrenceHistoryApi } from '../../services/linesApi'
 import { supabase } from '../../services/supabase'
 import { PageHeader, Spinner, StatusBadge } from '../../components/ui'
 import { usePermissions } from '../../hooks/usePermissions'
@@ -529,11 +536,13 @@ function LineCard({ line, occurrenceId, onUpdate, onDelete, plants, status, t, c
       total_qty:     form.total_qty    ? Number(form.total_qty)    : null,
       completion_type: form.completion_type || null,
     }
-    const { error } = await supabase.from('occurrence_lines')
-      .update({ ...payload, updated_at: new Date().toISOString() }).eq('id', line.id)
-    if (error) { toast.error(errMsg(t, error)); return }
-    await logLineHistory(occurrenceId, line, payload, form.quality_issue || line.quality_issue)
-    await syncOccurrenceTitle(occurrenceId)   // le titre suit l'intitulé de la 1re ligne
+    try {
+      await linesApi.update(occurrenceId, line, payload, form.quality_issue || line.quality_issue)
+      // Le titre suit l'intitulé de la 1re ligne. Sur le chemin de la couche
+      // API c'est déjà fait, dans la même transaction que l'écriture : l'appel
+      // ne part pas.
+      await linesApi.syncTitle(occurrenceId)
+    } catch (e) { toast.error(errMsg(t, e)); return }
     queryClient.invalidateQueries({ queryKey: ['ticket-history', occurrenceId] })
     toast.success(t('common.save'))
     onUpdate()
@@ -556,10 +565,12 @@ function LineCard({ line, occurrenceId, onUpdate, onDelete, plants, status, t, c
       root_cause:        clf.root_cause || null,
       corrective_action: clf.corrective_action || null,
     }
-    const { error } = await supabase.from('occurrence_lines')
-      .update({ ...payload, updated_at: new Date().toISOString() }).eq('id', line.id)
-    if (error) { toast.error(errMsg(t, error)); return }
-    await logLineHistory(occurrenceId, line, payload, line.quality_issue)
+    // `cost_approx` reste dans le payload : le chemin Supabase l'écrit, la
+    // couche API le refuse et le recalcule elle-même. L'adaptateur retire ce
+    // qu'il faut — le formulaire, lui, n'a pas à savoir lequel des deux parle.
+    try {
+      await linesApi.update(occurrenceId, line, payload, line.quality_issue)
+    } catch (e) { toast.error(errMsg(t, e)); return }
     queryClient.invalidateQueries({ queryKey: ['ticket-history', occurrenceId] })
     toast.success(t('common.save'))
     onUpdate()
@@ -911,13 +922,10 @@ export default function TicketDetail() {
 
   const { data: lines, refetch: refetchLines } = useQuery({
     queryKey: ['occurrence-lines', id],
-    queryFn: async () => {
-      // Erreur levée (et non liste vide) : React Query réessaie, et une panne ne
-      // se fait plus passer pour une occurrence sans ligne.
-      const { data, error } = await supabase.from('occurrence_lines').select('*').eq('occurrence_id', id).order('sort_order')
-      if (error) throw error
-      return data || []
-    },
+    // Erreur levée (et non liste vide) : React Query réessaie, et une panne ne
+    // se fait plus passer pour une occurrence sans ligne. Les deux chemins
+    // lèvent.
+    queryFn: () => linesApi.list(id),
     enabled: !!id,
   })
 
@@ -961,7 +969,7 @@ export default function TicketDetail() {
   const { data: plants } = useQuery({
     queryKey: ['plants'],
     queryFn: async () => {
-      const { data } = await supabase.from('plants').select('id, name').eq('active', true).order('name')
+      const data = await registriesApi.list('plants', { activeOnly: true }).catch(() => [])
       return data || []
     },
   })
@@ -971,7 +979,7 @@ export default function TicketDetail() {
   const { data: brands } = useQuery({
     queryKey: ['brands'],
     queryFn: async () => {
-      const { data } = await supabase.from('brands').select('name').eq('active', true).order('name')
+      const data = await registriesApi.list('brands', { activeOnly: true }).catch(() => [])
       return data || []
     },
   })
@@ -989,15 +997,11 @@ export default function TicketDetail() {
   // Piste d'audit — journal des modifications de l'occurrence
   const { data: history } = useQuery({
     queryKey: ['ticket-history', id],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from('ticket_history')
-        .select('*, changed_by_profile:user_profiles(full_name)')
-        .eq('ticket_id', id)
-        .order('changed_at', { ascending: false })
-      if (error) return []
-      return data || []
-    },
+    // L'erreur reste avalée : le panneau n'a pas d'etat d'erreur, et un
+    // journal vide se lit comme « rien ne s'est passé ». A reprendre le jour où
+    // le panneau saura dire qu'il n'a pas pu lire — ce n'est pas la bascule
+    // qui l'a introduit, et le corriger ici le cacherait dans ce commit.
+    queryFn: () => occurrenceHistoryApi.list(id).catch(() => []),
     enabled: !!id,
   })
 
@@ -1032,25 +1036,21 @@ export default function TicketDetail() {
   })
 
   const addLineMut = useMutation({
-    mutationFn: async () => {
-      const maxOrder = (lines || []).reduce((m, l) => Math.max(m, l.sort_order), -1)
-      const { error } = await supabase.from('occurrence_lines').insert({
-        occurrence_id: id,
-        quality_issue: newLine.quality_issue || null,
-        description:   newLine.description   || null,
-        line_item:     newLine.line_item     || null,
-        foliot_id:     newLine.foliot_id     || null,
-        ref_so:        newLine.ref_so        || null,
-        plant:         newLine.plant         || null,
-        affected_qty:  newLine.affected_qty  ? Number(newLine.affected_qty) : null,
-        total_qty:     newLine.total_qty     ? Number(newLine.total_qty)    : null,
-        completion_type: newLine.completion_type || null,
-        sort_order:    maxOrder + 1,
-      })
-      if (error) throw error
-      await logLineEvent(id, 'line_added', newLine.quality_issue || null)
-      await syncOccurrenceTitle(id)
-    },
+    mutationFn: () => linesApi.create(id, {
+      quality_issue: newLine.quality_issue || null,
+      description:   newLine.description   || null,
+      line_item:     newLine.line_item     || null,
+      foliot_id:     newLine.foliot_id     || null,
+      ref_so:        newLine.ref_so        || null,
+      plant:         newLine.plant         || null,
+      affected_qty:  newLine.affected_qty  ? Number(newLine.affected_qty) : null,
+      total_qty:     newLine.total_qty     ? Number(newLine.total_qty)    : null,
+      completion_type: newLine.completion_type || null,
+      // `sort_order` n'est plus calculé ici : le chemin Supabase le pose à
+      // partir des lignes déjà chargées, la couche API le calcule DANS sa
+      // transaction — deux ajouts simultanés ne peuvent plus se donner le
+      // même rang.
+    }, { lignesExistantes: lines || [] }),
     onSuccess: () => {
       refreshCostViews()
       queryClient.invalidateQueries({ queryKey: ['ticket-history', id] })
@@ -1062,13 +1062,11 @@ export default function TicketDetail() {
   })
 
   const deleteLineMut = useMutation({
-    mutationFn: async (lineId) => {
-      const removed = (lines || []).find(l => l.id === lineId)
-      const { error } = await supabase.from('occurrence_lines').delete().eq('id', lineId)
-      if (error) throw error
-      await logLineEvent(id, 'line_removed', removed?.quality_issue || null)
-      await syncOccurrenceTitle(id)   // 1re ligne supprimée : la suivante donne le titre
-    },
+    // 1re ligne supprimée : la suivante donne le titre — resynchronisation
+    // faite par l'adaptateur, ou par la transaction côté serveur.
+    mutationFn: (lineId) => linesApi.remove(id, lineId, {
+      supprimee: (lines || []).find(l => l.id === lineId),
+    }),
     onSuccess: () => { refreshCostViews(); queryClient.invalidateQueries({ queryKey: ['ticket-history', id] }) },
     onError: (e) => toast.error(errMsg(t, e)),
   })

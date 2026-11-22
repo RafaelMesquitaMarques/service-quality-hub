@@ -2,7 +2,10 @@ import { useState, useRef, useEffect, useCallback } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { supabase } from '../../services/supabase'
-import { getFiscalYear, getFiscalMonth } from '../../services/api'
+import { ticketApi, getFiscalYear, getFiscalMonth } from '../../services/api'
+// Les listes deroulantes lisent les referentiels par l'adaptateur : meme
+// table que l'onglet Usines / Marques, meme filtre `active = true`.
+import { registriesApi } from '../../services/registriesApi'
 import { useAuthStore } from '../../store/authStore'
 import { Spinner } from '../../components/ui'
 import { buildMediaItem, isVideoFile, MAX_VIDEO_BYTES, MAX_VIDEO_MB } from '../../utils/media'
@@ -518,7 +521,7 @@ export default function TicketModal({ onClose }) {
   const { data: plants } = useQuery({
     queryKey: ['plants'],
     queryFn: async () => {
-      const { data } = await supabase.from('plants').select('id,name').eq('active',true).order('name')
+      const data = await registriesApi.list('plants', { activeOnly: true }).catch(() => [])
       return data || []
     },
   })
@@ -527,7 +530,7 @@ export default function TicketModal({ onClose }) {
   const { data: brands } = useQuery({
     queryKey: ['brands'],
     queryFn: async () => {
-      const { data } = await supabase.from('brands').select('name').eq('active',true).order('name')
+      const data = await registriesApi.list('brands', { activeOnly: true }).catch(() => [])
       return data || []
     },
   })
@@ -539,8 +542,14 @@ export default function TicketModal({ onClose }) {
     try {
       const dateYYYYMM = form.issue_reception_date?.slice(0,7)
 
-      // 1. Create ticket
-      const { data: occ, error: occErr } = await supabase.from('tickets').insert({
+      // 1 + 2. L'occurrence ET ses lignes.
+      //
+      // Sur le chemin de la couche API, les deux tiennent dans UNE transaction :
+      // une panne entre l'en-tete et les lignes ne peut plus laisser une
+      // occurrence vide en base. Sur le chemin Supabase ce sont deux
+      // insertions, comme avant — c'est exactement ce que la transaction
+      // remplace.
+      const { data: occ, lines: createdLines } = await ticketApi.create({
         issue_reception_date: form.issue_reception_date,
         date_yyyy_mm:  dateYYYYMM,
         fiscal_year:   getFiscalYear(dateYYYYMM),
@@ -558,27 +567,20 @@ export default function TicketModal({ onClose }) {
         plant:         lines[0]?.plant         || null,
         affected_qty:  lines[0]?.affected_qty  ? Number(lines[0].affected_qty) : null,
         total_qty:     lines[0]?.total_qty     ? Number(lines[0].total_qty)    : null,
-      }).select().single()
-      if (occErr) throw occErr
-
-      // 2. Create lines
-      const { data: createdLines, error: linesErr } = await supabase
-        .from('occurrence_lines')
-        .insert(lines.map((l,i) => ({
-          occurrence_id: occ.id,
-          quality_issue: l.quality_issue || null,
-          description:   l.description   || null,
-          line_item:     l.line_item     || null,
-          foliot_id:     l.foliot_id     || null,
-          ref_so:        l.ref_so        || null,
-          plant:         l.plant         || null,
-          affected_qty:  l.affected_qty  ? Number(l.affected_qty) : null,
-          total_qty:     l.total_qty     ? Number(l.total_qty)    : null,
-          completion_type: l.completion_type || null,
-          sort_order:    i,
-        })))
-        .select()
-      if (linesErr) throw linesErr
+      }, lines.map((l, i) => ({
+        quality_issue: l.quality_issue || null,
+        description:   l.description   || null,
+        line_item:     l.line_item     || null,
+        foliot_id:     l.foliot_id     || null,
+        ref_so:        l.ref_so        || null,
+        plant:         l.plant         || null,
+        affected_qty:  l.affected_qty  ? Number(l.affected_qty) : null,
+        total_qty:     l.total_qty     ? Number(l.total_qty)    : null,
+        completion_type: l.completion_type || null,
+        sort_order:    i,
+        // `photos` ne part pas : ce n'est pas une colonne, l'ecran s'en sert
+        // pour son etat local et les depose apres coup.
+      })))
 
       // 3. Upload photos
       let failedPhotos = 0

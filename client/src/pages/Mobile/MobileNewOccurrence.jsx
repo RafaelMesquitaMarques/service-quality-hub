@@ -3,7 +3,10 @@ import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { supabase } from '../../services/supabase'
-import { getFiscalYear, getFiscalMonth } from '../../services/api'
+import { ticketApi, getFiscalYear, getFiscalMonth } from '../../services/api'
+// Les listes deroulantes lisent les referentiels par l'adaptateur : meme
+// table que l'onglet Usines / Marques, meme filtre `active = true`.
+import { registriesApi } from '../../services/registriesApi'
 import { useAuthStore } from '../../store/authStore'
 import { usePermissions } from '../../hooks/usePermissions'
 import { buildMediaItem, isVideoFile, MAX_VIDEO_BYTES, MAX_VIDEO_MB } from '../../utils/media'
@@ -261,7 +264,7 @@ export default function MobileNewOccurrence() {
   const { data: plants } = useQuery({
     queryKey: ['plants'],
     queryFn: async () => {
-      const { data } = await supabase.from('plants').select('id,name').eq('active',true).order('name')
+      const data = await registriesApi.list('plants', { activeOnly: true }).catch(() => [])
       return data || []
     },
   })
@@ -270,7 +273,7 @@ export default function MobileNewOccurrence() {
   const { data: brands } = useQuery({
     queryKey: ['brands'],
     queryFn: async () => {
-      const { data } = await supabase.from('brands').select('name').eq('active',true).order('name')
+      const data = await registriesApi.list('brands', { activeOnly: true }).catch(() => [])
       return data || []
     },
   })
@@ -292,7 +295,11 @@ export default function MobileNewOccurrence() {
     try {
       const dateYYYYMM = form.issue_reception_date?.slice(0,7)
 
-      const { data: occ, error: occErr } = await supabase.from('tickets').insert({
+      // L'occurrence ET ses lignes par le meme appel : sur le chemin de la
+      // couche API, les deux tiennent dans UNE transaction. C'est le troisieme
+      // ecran qui ecrivait cette sequence a la main, et le troisieme ou une
+      // panne entre les deux insertions laissait une occurrence vide en base.
+      const { data: occ, lines: createdLines } = await ticketApi.create({
         issue_reception_date: form.issue_reception_date,
         date_yyyy_mm:  dateYYYYMM,
         fiscal_year:   getFiscalYear(dateYYYYMM),
@@ -310,26 +317,18 @@ export default function MobileNewOccurrence() {
         plant:         lines[0]?.plant         || null,
         affected_qty:  lines[0]?.affected_qty  ? Number(lines[0].affected_qty) : null,
         total_qty:     lines[0]?.total_qty     ? Number(lines[0].total_qty)    : null,
-      }).select().single()
-      if (occErr) throw occErr
-
-      const { data: createdLines, error: linesErr } = await supabase
-        .from('occurrence_lines')
-        .insert(lines.map((l, i) => ({
-          occurrence_id: occ.id,
-          quality_issue: l.quality_issue || null,
-          description:   l.description   || null,
-          line_item:     l.line_item     || null,
-          foliot_id:     l.foliot_id     || null,
-          ref_so:        l.ref_so        || null,
-          plant:         l.plant         || null,
-          affected_qty:  l.affected_qty  ? Number(l.affected_qty) : null,
-          total_qty:     l.total_qty     ? Number(l.total_qty)    : null,
-          completion_type: l.completion_type || null,
-          sort_order:    i,
-        })))
-        .select()
-      if (linesErr) throw linesErr
+      }, lines.map((l, i) => ({
+        quality_issue: l.quality_issue || null,
+        description:   l.description   || null,
+        line_item:     l.line_item     || null,
+        foliot_id:     l.foliot_id     || null,
+        ref_so:        l.ref_so        || null,
+        plant:         l.plant         || null,
+        affected_qty:  l.affected_qty  ? Number(l.affected_qty) : null,
+        total_qty:     l.total_qty     ? Number(l.total_qty)    : null,
+        completion_type: l.completion_type || null,
+        sort_order:    i,
+      })))
 
       let failedPhotos = 0
       for (let li = 0; li < lines.length; li++) {

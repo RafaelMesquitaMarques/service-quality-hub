@@ -12,9 +12,11 @@
 const router = require('express').Router()
 const { requireAuth } = require('../middleware/auth')
 const { requireCan, requireCanOn } = require('../middleware/authorize')
-const { gardeUuidParam } = require('../middleware/uuid')
+const { gardeUuidParam, estUuid } = require('../middleware/uuid')
 const { getKnex, whereInsensible } = require('../db/knex')
-const { occurrenceRepository, VIEW } = require('../occurrences/repository')
+const {
+  occurrenceRepository, VIEW, COLONNES_LIGNES_LISIBLES,
+} = require('../occurrences/repository')
 const { fileStorage } = require('../photos/storage')
 const {
   createOccurrence, updateOccurrence, deleteOccurrence,
@@ -95,11 +97,94 @@ router.get('/', requireCan('read', 'occurrences'), async (req, res) => {
   })
 })
 
+// Plafond d'identifiants par requête. Le navigateur découpe déjà par 150 —
+// une adresse trop longue est refusée par les serveurs bien avant d'arriver
+// ici. Le plafond est là pour que le refus soit EXPLICITE au lieu d'être une
+// erreur de transport illisible.
+const LIGNES_MAX_OCCURRENCES = 200
+
+/**
+ * GET /api/occurrences/lines?occurrence_ids=…&columns=…
+ *
+ * Les lignes de PLUSIEURS occurrences. Sans elle, les écrans qui affichent une
+ * liste feraient une requête par occurrence : mille quatre cents pour un
+ * exercice. Côté Supabase c'est un `.in()` découpé par lots, et c'est la
+ * même découpe qui est gardée ici.
+ *
+ * DÉCLARÉE AVANT `/:id`, comme `/meetings/links` : Express essaie les routes
+ * dans l'ordre, `/:id` lirait « lines » comme un identifiant, et la garde uuid
+ * répondrait 404 sans jamais dire pourquoi. C'est la deuxième fois que ce
+ * piège se présente ; un contrôle le surveille des deux côtés.
+ *
+ * `columns` est demandé par l'appelant parce que la largeur se paie à chaque
+ * ligne : la liste des occurrences veut tout ce qu'un utilisateur peut saisir
+ * (sa recherche porte dessus), le tableau de bord six colonnes.
+ */
+router.get('/lines', requireCan('read', 'lines'), async (req, res) => {
+  const ids = String(req.query.occurrence_ids || '')
+    .split(',').map((s) => s.trim()).filter(Boolean)
+
+  // Aucun identifiant n'est une demande vide, pas une erreur : l'écran qui
+  // n'affiche aucune occurrence n'a aucune ligne à lire.
+  if (ids.length === 0) return res.json({ lines: [], total: 0 })
+
+  if (ids.length > LIGNES_MAX_OCCURRENCES) {
+    return res.status(400).json({
+      error: `occurrence_ids : ${ids.length} identifiants, ` +
+        `maximum ${LIGNES_MAX_OCCURRENCES} par requête`,
+    })
+  }
+
+  const malForme = ids.find((id) => !estUuid(id))
+  if (malForme) {
+    return res.status(400).json({
+      error: `occurrence_ids : « ${malForme} » n'est pas un identifiant`,
+    })
+  }
+
+  const demandees = String(req.query.columns || '')
+    .split(',').map((s) => s.trim()).filter(Boolean)
+  const inconnue = demandees.find((c) => !COLONNES_LIGNES_LISIBLES.includes(c))
+  if (inconnue) {
+    return res.status(400).json({ error: `columns : « ${inconnue} » n'est pas une colonne de ligne` })
+  }
+  // Sans `columns`, tout : c'est ce qu'attend un appelant qui ne choisit pas.
+  const colonnes = demandees.length > 0 ? demandees : [...COLONNES_LIGNES_LISIBLES]
+
+  const lines = await occurrenceRepository(getKnex()).findLinesForOccurrences(ids, colonnes)
+  res.json({ lines, total: lines.length })
+})
+
 /** GET /api/occurrences/:id — lecture d'affichage, par la vue (coût calculé). */
 router.get('/:id', requireCan('read', 'occurrences'), async (req, res) => {
   const occurrence = await getKnex()(VIEW).where({ id: req.params.id }).first()
   if (!occurrence) return res.status(404).json({ error: 'Occurrence introuvable' })
   res.json({ occurrence })
+})
+
+/**
+ * GET /api/occurrences/:id/history — la piste d'audit de l'occurrence.
+ *
+ * C'est le journal que cette couche ÉCRIT désormais elle-même, dans la même
+ * transaction que la modification. Le laisser lire par Supabase aurait fait
+ * d'un écran la moitié d'une bascule.
+ *
+ * La forme imbriquée `changed_by_profile: { full_name }` est celle que
+ * PostgREST rend pour une jointure, et celle que l'écran lit. La reproduire
+ * ici est le travail de cette couche — remplacer PostgREST fidèlement, pas
+ * obliger l'écran à connaître deux formes.
+ */
+router.get('/:id/history', requireCan('read', 'history'), async (req, res) => {
+  const db = getKnex()
+  const occurrence = await db('tickets').where({ id: req.params.id }).first('id')
+  if (!occurrence) return res.status(404).json({ error: 'Occurrence introuvable' })
+
+  const lignes = await occurrenceRepository(db).findHistory(req.params.id)
+  const history = lignes.map(({ changed_by_full_name, ...entree }) => ({
+    ...entree,
+    changed_by_profile: changed_by_full_name ? { full_name: changed_by_full_name } : null,
+  }))
+  res.json({ history, total: history.length })
 })
 
 /** POST /api/occurrences — en-tête et lignes dans une seule transaction. */

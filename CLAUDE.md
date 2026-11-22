@@ -309,6 +309,25 @@ logic with no database dependency (`npm run test:api`):
   confirmed in the screen, which then passes `allowEmpty`. Found on the way:
   the plant list — the grid's **columns** — swallowed its read error, and
   saving, which *replaces* the year, then wiped every per-plant amount.
+- **Occurrences and lines** (2026-11-22) — the core, and the only area that
+  **writes** business data. It also moves the **audit trail**: the server
+  writes it in the same transaction as the change, so `ticketApi.update` must
+  **not** call `logTicketHistory` on the API path — that would be a second
+  entry for one change, and the log written by the audited party. Two fields
+  stop being sent: `cost_approx` (derived from the three cost parts minus the
+  supplier credit) and `sort_order` (computed inside the transaction, so two
+  simultaneous adds cannot claim the same rank); the fiscal fields neither, as
+  the database computes them. Creating an occurrence sends the header **and**
+  its lines in one request, where three screens each wrote two inserts by
+  hand. Deleting goes the other way round from the browser on purpose: records
+  first, files after the commit — an orphan file costs space, a row pointing
+  at nothing breaks a screen. Two addresses had to be added, both **declared
+  before `/:id`** (the `/meetings/links` trap, twice more):
+  `GET /api/occurrences/lines` (lines of *several* occurrences, columns chosen
+  by the caller and validated against the table's own) and
+  `GET /api/occurrences/:id/history`. **Photos do not switch with it** — the
+  server slice exists, but the front needs the 1 590 files copied to the share
+  and the 1 546 absolute urls rewritten first.
 - **Tableau de bord** and **jeu de données** (2026-11-22) stay **inside
   `api.js`** instead of getting their own adapter: they build on `ticketApi`
   and `fetchOccurrenceLines`, which live there, so moving them out would only
@@ -401,8 +420,9 @@ nothing answers 404, never 200.
 **Client** (`client/.env.local`): `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_API_URL`, `VITE_API_AREAS`
 
 `VITE_API_AREAS` is the **front switch**: a comma-separated list of areas that
-go through the API layer, empty by default so nothing changes. Five exist —
-`registries`, `revenue`, `meetings`, `dashboard`, `dataset` — plus `all`.
+go through the API layer, empty by default so nothing changes. Six exist —
+`registries`, `revenue`, `meetings`, `dashboard`, `dataset`,
+`occurrences` — plus `all`.
 An area is a set of tables, not a screen: Référentiels covers two areas, and
 Réunions is half on `meetings` and half still on Supabase (its occurrences and
 lines belong to the area that has not switched yet). Never key the switch off `VITE_API_URL` alone — it is

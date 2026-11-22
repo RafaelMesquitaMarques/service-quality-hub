@@ -325,25 +325,18 @@ export default function TicketsPage() {
   const named = (vals, none) => vals.filter(v => v !== none)
 
   // ── Delete mutation ──────────────────────────────────────────────────────
+  // L'enchainement des quatre suppressions a demenage dans `ticketApi.remove` :
+  // c'est la que les deux chemins se regardent. Cote couche API la base
+  // cascade, et les fichiers partent APRES le commit — l'ecran effacait les
+  // fichiers EN PREMIER, et laissait des vignettes cassees si la suite echouait.
   const deleteMutation = useMutation({
-    mutationFn: async (ticketId) => {
-      // Supprimer les fichiers du Storage avant les enregistrements, sinon ils restent orphelins
-      const { data: photos } = await supabase.from('ticket_photos').select('path').eq('ticket_id', ticketId)
-      const paths = (photos || []).map(p => p.path).filter(Boolean)
-      if (paths.length) {
-        const { error: stErr } = await supabase.storage.from('ticket-photos').remove(paths)
-        if (stErr) console.warn('Storage cleanup failed:', stErr.message)
-      }
-      await supabase.from('ticket_photos').delete().eq('ticket_id', ticketId)
-      await supabase.from('occurrence_lines').delete().eq('occurrence_id', ticketId)
-      const { error } = await supabase.from('tickets').delete().eq('id', ticketId)
-      if (error) throw error
-    },
+    mutationFn: (ticketId) => ticketApi.remove(ticketId),
     onSuccess: () => {
       toast.success(t('ticket.deleted_toast'))
       qc.invalidateQueries(['tickets'])
     },
-    onError: (err) => toast.error(err?.message || 'Erreur'),
+    onError: (err) => toast.error(
+      err?.code === 'NOTHING_SAVED' ? t('common.nothing_saved') : (err?.message || t('common.error'))),
   })
 
   const filtered = useMemo(() => {

@@ -264,6 +264,94 @@ En une seule requête il n'y a rien à annoncer avant la réponse : l'écran res
 sur « occurrences … ». Moins bavard, mais vrai — et la réponse arrive en moins
 d'une demi-seconde.
 
+## Sixième : les occurrences et leurs lignes
+
+Le cœur, et la seule tranche qui **écrit** les données métier. Elle déplace
+aussi quelque chose qu'aucune autre ne déplaçait : **la piste d'audit**.
+
+### L'audit n'est plus écrit par la partie auditée
+
+Chaque écriture de ligne enchaînait trois requêtes indépendantes :
+
+1. écrire la ligne ;
+2. écrire l'entrée d'audit (`line:*`, `line_added`, `line_removed`) ;
+3. resynchroniser le titre de l'occurrence sur sa première ligne.
+
+Si la deuxième échoue, la ligne existe sans trace. Si la troisième échoue, le
+titre reste celui d'avant — dans la liste, l'export et la recherche. Côté
+couche API, les trois tiennent dans **une** transaction, et c'est le serveur
+qui écrit l'audit.
+
+D'où une règle à ne pas manquer dans `ticketApi.update` : sur le chemin de la
+couche API, **ne pas appeler `logTicketHistory`**. Ce serait une deuxième
+entrée pour la même modification — et l'audit écrit par la partie auditée, ce
+que cette tranche existe précisément pour corriger.
+
+### Deux champs ne sont plus envoyés
+
+- **`cost_approx`** est *dérivé* : trois postes moins le crédit fournisseur.
+  Le navigateur le calculait et la base acceptait n'importe quelle valeur. Le
+  serveur le recalcule et le refuse en entrée — une seule source de vérité pour
+  le chiffre que lit tout le tableau de bord.
+- **`sort_order`** est calculé **dans** la transaction. Le navigateur lisait le
+  rang maximum puis insérait : deux ajouts simultanés pouvaient se donner le
+  même rang.
+
+Les champs fiscaux non plus : la base les calcule, et sur SQL Server ce sont
+des **colonnes calculées** — les écrire est une erreur.
+
+### Création : une transaction au lieu de deux insertions
+
+Trois écrans écrivaient la même séquence à la main (TicketModal,
+MobileNewOccurrence, MobileTicketForm) : insérer l'en-tête, puis les lignes.
+Une panne entre les deux laisse une occurrence vide en base. `POST
+/api/occurrences` prend l'en-tête **et** les lignes, et rend les deux.
+
+Les **photos** restent volontairement hors de la transaction : leur dépôt passe
+par un stockage de fichiers, qui ne participe à aucune transaction SQL, et
+l'application traite déjà leur échec comme non fatal — perdre une photo ne doit
+pas faire perdre la réclamation.
+
+### Suppression : l'ordre inverse, et c'est voulu
+
+L'écran efface les fichiers **d'abord**, puis les enregistrements : si la suite
+échoue, l'occurrence reste avec des vignettes cassées. Le serveur fait
+l'inverse — les enregistrements dans une transaction, les fichiers **après** le
+commit. Le pire cas y est un fichier orphelin, qui ne coûte que de l'espace.
+
+Et la base cascade déjà, donc supprimer l'en-tête suffit. Le chemin Supabase
+enchaîne quand même les quatre suppressions, faute de garantie que la cascade
+soit permise au client par les anciennes politiques RLS.
+
+### Deux adresses manquaient
+
+- **`GET /api/occurrences/lines`** — les lignes de *plusieurs* occurrences.
+  Sans elle, la liste ferait une requête par occurrence : mille quatre cents
+  pour un exercice. Les colonnes sont demandées par l'appelant, parce que la
+  largeur se paie à chaque ligne, et **validées contre celles de la table** :
+  une faute de frappe répond 400 au lieu de rendre une colonne vide.
+- **`GET /api/occurrences/:id/history`** — la piste d'audit. C'est le journal
+  que cette couche écrit désormais ; le laisser lire par Supabase aurait fait
+  d'un écran la moitié d'une bascule.
+
+Les deux sont **déclarées avant `/:id`**. C'est la deuxième et la troisième
+fois que ce piège se présente après `/meetings/links` : Express essaie les
+routes dans l'ordre, `/:id` lirait « lines » comme un identifiant, et la garde
+uuid répondrait **404 sans jamais dire pourquoi**. Un contrôle surveille
+chacune.
+
+### Ce qui ne bascule pas avec cette tranche
+
+Les **photos** — elles ont leur propre tranche côté serveur, mais la bascule du
+front demande d'abord de **copier les 1 590 fichiers** sur le partage et de
+réécrire les 1 546 URL absolues. C'est tout ce qui reste de Supabase dans les
+écrans d'occurrence, avec une lecture de `user_profiles`.
+
+En passant, les sept listes déroulantes de ces écrans (usines, marques) lisent
+désormais par l'adaptateur des référentiels. Leur erreur reste **avalée**,
+comme avant : déplacer une lecture et changer son comportement en cas de panne
+dans le même commit cacherait une régression dans l'autre.
+
 ## Ce qui est vérifié, et ce qui ne l'est pas
 
 Vérifié le 2026-11-22 :
@@ -276,10 +364,15 @@ Vérifié le 2026-11-22 :
   les deux moitiés se comprennent ;
 - `npm run build` — le bundle se construit (10 s sur C:).
 
-Et le 2026-11-22, au fil des cinq écrans : **104 contrôles** de
-`verify:routes` sur SQL Server (97 au départ — deux pour `/meetings/links`,
-cinq pour les colonnes du tableau de bord et du jeu de données), 485 tests
-sans base.
+Et le 2026-11-22, au fil de la bascule : **119 contrôles** de `verify:routes`
+sur SQL Server (97 au départ ; deux pour `/meetings/links`, cinq pour les
+colonnes du tableau de bord et du jeu de données, onze pour les lignes en
+masse, quatre pour la piste d'audit), 485 tests sans base.
+
+Les contrôles sur les colonnes méritent une mention : ils **lisent les listes
+dans le code du navigateur** et vérifient que le serveur rend chacune. Les trois
+jeux que `fetchOccurrenceLines` demande — 9, 20 et 22 colonnes — sont essayés
+tels quels contre l'adresse réelle.
 
 **Les adaptateurs eux-mêmes ne sont pas testés**, et c'est structurel : ils
 importent le client Supabase, qui a besoin de `import.meta.env`, donc ils ne se
@@ -293,7 +386,7 @@ des identifiants. Reste donc à faire, par quelqu'un qui peut se connecter :
 lever le drapeau contre un serveur joignable et faire le tour des écrans.
 
 ```bash
-VITE_API_AREAS=registries,revenue,meetings,dashboard,dataset
+VITE_API_AREAS=registries,revenue,meetings,dashboard,dataset,occurrences
 ```
 
 - **Référentiels** : lister, créer, renommer, désactiver, supprimer (une entrée
@@ -307,7 +400,12 @@ VITE_API_AREAS=registries,revenue,meetings,dashboard,dataset
   Ils doivent être **identiques** — c'est la vérification qui compte, et la
   seule qu'un humain puisse faire ici ;
 - **Rapports** : lancer un rapport et l'exporter, puis comparer au même export
-  fait drapeau baissé.
+  fait drapeau baissé ;
+- **Occurrences** : c'est celui qui compte. Créer une occurrence à deux lignes,
+  modifier l'en-tête, modifier une ligne, la classer (coûts), en ajouter une,
+  en supprimer une, supprimer l'occurrence. Après chaque geste, **ouvrir la
+  piste d'audit** : une entrée par modification, jamais deux. Et vérifier que
+  le titre de l'occurrence suit bien l'intitulé de sa première ligne.
 
 ## Ordre proposé pour la suite
 
@@ -317,9 +415,10 @@ VITE_API_AREAS=registries,revenue,meetings,dashboard,dataset
 4. **Tableau de bord** et **jeu de données** — fait le 2026-11-22. Lecture
    seule, le plus gros gain (une requête au lieu d'une douzaine), et les plus
    visibles : d'où les contrôles sur les colonnes.
-5. **Occurrences et lignes** — le cœur, et le plus de monde dessus. En dernier.
-   C'est la seule tranche restante qui ÉCRIT les données métier.
-6. **Comptes**, puis l'**authentification**, qui attend la réponse sur Entra ID.
+5. **Occurrences et lignes** — fait le 2026-11-22, piste d'audit comprise.
+6. **Photos** — la tranche serveur existe ; la bascule du front attend la copie
+   des 1 590 fichiers sur le partage et la réécriture des 1 546 URL absolues.
+7. **Comptes**, puis l'**authentification**, qui attend la réponse sur Entra ID.
 
-Il reste donc deux étapes au front, et l'une des deux (l'authentification) ne
-dépend pas de nous.
+Ce qui reste du front tient donc à deux choses qui ne sont pas du code : la
+copie des photos, et la réponse sur Entra ID.
