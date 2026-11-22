@@ -164,9 +164,13 @@ indiqué le 2026-11-19 qu'**un plan de maintenance existe déjà sur le serveur
 SQL de PROD**, et qu'il suffirait d'y ajouter la base une fois créée. Elle l'a
 été le 2026-11-21. Restent donc deux demandes, et deux seulement :
 
-1. faire **inscrire `checkmate` au plan de maintenance**, sur QA et sur PROD ;
+1. ~~faire **inscrire `checkmate` au plan de maintenance**~~ — **c'est fait.**
+   Le TI l'a confirmé le 2026-11-22 : « la base de données est sauvegardée
+   pendant le plan de maintenance » ;
 2. en faire **tester une restauration** — le point 3 d'origine, toujours à notre
-   charge, et le seul qui prouve quelque chose.
+   charge, et désormais le seul qui reste. C'est aussi le seul qui prouve
+   quelque chose : une sauvegarde dont personne n'a jamais restauré une copie
+   est une hypothèse, pas une sauvegarde.
 
 ## DEV et PROD sont deux serveurs
 
@@ -230,8 +234,8 @@ remplace les caractères hors jeu sans rien signaler.
 
 8. Les bases `checkmate` de QA et de PROD ont-elles la **même collation** que
    celle du DEV ?
-9. Peut-on **inscrire ces bases au plan de maintenance** maintenant, plutôt
-   qu'au moment de la bascule ?
+9. ~~Peut-on **inscrire ces bases au plan de maintenance** maintenant ?~~
+   **Oui, et c'est déjà le cas** (TI, 2026-11-22).
 10. Une **restauration** de ce plan a-t-elle déjà été testée, sur n'importe
     quelle base du serveur de PROD ?
 
