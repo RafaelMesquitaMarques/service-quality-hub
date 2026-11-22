@@ -14,6 +14,8 @@
     "test:dashboard": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test client/src/pages/Dashboard/tests/dashboard.test.mjs",
     "test:http": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"client/src/services/tests/*.test.mjs\"",
     "test:api": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"server/src/**/tests/*.test.mjs\"",
+    "schema:sqlserver": "node server/scripts/schema-sqlserver.js",
+    "verify:schema-sqlserver": "node server/scripts/verify-schema-sqlserver.js",
     "verify:repository": "node server/scripts/verify-repository.js",
     "verify:routes": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON server/scripts/verify-routes.js"
   },

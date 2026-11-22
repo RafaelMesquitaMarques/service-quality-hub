@@ -33,6 +33,18 @@ npm run test:dashboard
 # guards, audit-trail diff, Knex config). Pure logic, no database needed.
 npm run test:api
 
+# Converts the PostgreSQL schema to SQL Server, from the CATALOGUE of the live
+# database. Anything it cannot translate faithfully is REPORTED, never dropped
+# in silence — the closing report is the part to read, not the SQL.
+npm run schema:sqlserver -- --out schema.sql
+npm run schema:sqlserver -- --apply   # MSSQL_HOST / USER / PASSWORD / DATABASE
+
+# Checks the converted schema behaves as believed: nvarchar round-trips a
+# character outside CP1252, the fiscal columns compute themselves, NULL and the
+# empty string collide on the revenue key. Writes inside a rolled-back
+# transaction.
+npm run verify:schema-sqlserver
+
 # Verifies the one module that cannot be covered without a database: the
 # occurrence repository. Everything it writes happens inside a transaction that
 # is rolled back on purpose, so it is safe against the live database.
@@ -280,6 +292,29 @@ logic with no database dependency (`npm run test:api`):
   entry still in use answers **409** instead of succeeding silently — and the
   screen now shows the server's message, where both mutations used to throw it
   away behind `t('common.error')`.
+
+### Schema conversion (done 2026-11-22)
+
+`server/scripts/schema-sqlserver.js` converts the whole schema and has been run
+against a real SQL Server 2022 with the target collation: 15 tables, 74
+batches, then checked by `verify-schema-sqlserver.js`. Port 1433 is filtered
+from the workstation, so the target is reproduced in a container — same engine,
+same version, same codepage. See `docs/migration-azure/06-schema-sql-server.md`.
+
+**SQL Server refuses multiple cascade paths**, PostgreSQL does not. Deleting an
+occurrence reaches `ticket_photos` twice — directly, and through
+`occurrence_lines`. The server rejects the second foreign key **with an empty
+error message**. So `ticket_photos_line_id_fkey` carries no action, and
+`deleteLine` detaches the photos itself before deleting the line. Without that
+compensation, deleting a line that carries photos would fail on the target and
+nowhere else.
+
+The three fiscal columns become **persisted computed columns** instead of a
+trigger (watch out: `CONVERT(..., 23)` counts as non-deterministic and cannot be
+persisted — the formula goes through `YEAR`/`MONTH`). The revenue unique key, an
+expression index on `COALESCE(plant, '')` in PostgreSQL, becomes a persisted
+computed column, **bounded** to `nvarchar(400)` because an index key cannot be
+`nvarchar(max)`.
 
 Design notes and the endpoint inventory live in `docs/migration-azure/`.
 Target engine is **SQL Server** (see `docs/migration-azure/`). Its collation is

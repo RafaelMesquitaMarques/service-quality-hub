@@ -130,10 +130,26 @@ function occurrenceRepository(trx) {
     },
 
     /**
+     * Détache les photos d'une ligne : leur `line_id` repasse à NULL, elles
+     * retombent au niveau de l'occurrence.
+     *
+     * Sur PostgreSQL, `ticket_photos.line_id` est en `ON DELETE SET NULL` et
+     * la base le ferait seule. **Sur SQL Server, non** : `ticket_photos` est
+     * atteinte depuis `tickets` directement ET via `occurrence_lines`, et
+     * SQL Server refuse les chemins de cascade multiples — la clé y est donc
+     * sans action. Le faire ici explicitement donne le même résultat sur les
+     * deux moteurs, et le rend lisible plutôt que supposé.
+     *
+     * @returns le nombre de photos détachées.
+     */
+    async detachPhotosFromLine(lineId) {
+      return Number(await trx(PHOTOS).where({ line_id: lineId }).update({ line_id: null }))
+    },
+
+    /**
      * Supprime une ligne. Les photos qui lui étaient rattachées ne sont PAS
-     * perdues : `ticket_photos.line_id` est en `ON DELETE SET NULL`, elles
-     * retombent donc au niveau de l'occurrence. Rien à effacer du stockage,
-     * contrairement à la suppression d'une occurrence entière.
+     * perdues — le service les détache juste avant. Rien à effacer du
+     * stockage, contrairement à la suppression d'une occurrence entière.
      */
     async deleteLine(id) {
       const rows = await trx(LINES).where({ id }).del().returning('*')

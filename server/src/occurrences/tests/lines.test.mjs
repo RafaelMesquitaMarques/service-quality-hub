@@ -72,6 +72,7 @@ function fakeRepo(opts = {}) {
       calls.push(['updateLine', id, patch])
       return updatedLine === undefined ? { ...line, ...patch } : updatedLine
     },
+    async detachPhotosFromLine(id) { calls.push(['detachPhotosFromLine', id]); return opts.photosDetachees ?? 0 },
     async deleteLine(id) {
       calls.push(['deleteLine', id])
       return deletedLine === undefined ? line : deletedLine
@@ -402,6 +403,17 @@ describe('suppression d une ligne', () => {
       () => deleteLine({ repo, id: 'l-1', user }),
       (e) => e instanceof NotFoundError)
     assert.equal(repo.noms().includes('insertHistory'), false)
+  })
+
+  test('LES PHOTOS SONT DETACHEES AVANT la suppression', async () => {
+    // PostgreSQL le ferait seul (ON DELETE SET NULL), mais SQL Server refuse
+    // les chemins de cascade multiples : la cle y est sans action, et sans ce
+    // detachement la suppression echouerait sur la base cible.
+    const repo = fakeRepo({ lines: [], photosDetachees: 3 })
+    const r = await deleteLine({ repo, id: 'l-1', user, now: HORLOGE })
+    const ordre = repo.noms()
+    assert.ok(ordre.indexOf('detachPhotosFromLine') < ordre.indexOf('deleteLine'))
+    assert.equal(r.photosDetached, 3)
   })
 
   test('audit line_removed : l intitulé part dans old_value', async () => {

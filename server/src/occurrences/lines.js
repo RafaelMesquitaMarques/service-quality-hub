@@ -290,11 +290,17 @@ async function updateLine({ repo, id, patch, user, occurrenceId = null, now = ()
 /**
  * Supprime une ligne.
  *
- * Les photos rattachées survivent : `ticket_photos.line_id` est en
- * `ON DELETE SET NULL`, elles retombent au niveau de l'occurrence. Rien à
- * effacer du stockage, donc, contrairement à la suppression d'une occurrence.
+ * Les photos rattachées survivent : elles retombent au niveau de l'occurrence.
+ * On les détache EXPLICITEMENT avant la suppression, et c'est important —
+ * PostgreSQL le ferait seul (`ON DELETE SET NULL`), mais SQL Server refuse
+ * les chemins de cascade multiples et la clé y est sans action. Sans ce
+ * détachement, supprimer une ligne qui porte des photos échouerait sur la base
+ * cible, et nulle part ailleurs.
  *
- * @returns { line, historyRows, title }
+ * Rien à effacer du stockage, donc, contrairement à la suppression d'une
+ * occurrence.
+ *
+ * @returns { line, historyRows, title, photosDetached }
  */
 async function deleteLine({ repo, id, user, occurrenceId = null, now = () => new Date().toISOString() }) {
   const before = await repo.findLineById(id)
@@ -302,6 +308,10 @@ async function deleteLine({ repo, id, user, occurrenceId = null, now = () => new
   if (occurrenceId != null && before.occurrence_id !== occurrenceId) {
     throw new NotFoundError('Ligne introuvable')
   }
+
+  // Avant la suppression, pas après : après, la clé étrangère aurait déjà
+  // refusé l'effacement.
+  const photosDetached = await repo.detachPhotosFromLine(id)
 
   const removed = await repo.deleteLine(id)
   if (!removed) throw new NotFoundError('Ligne introuvable')
@@ -318,7 +328,7 @@ async function deleteLine({ repo, id, user, occurrenceId = null, now = () => new
   // prend le relais.
   const title = await syncOccurrenceTitle({ repo, occurrenceId: before.occurrence_id, now })
 
-  return { line: removed, historyRows, title }
+  return { line: removed, historyRows, title, photosDetached }
 }
 
 module.exports = {

@@ -294,7 +294,7 @@ async function main() {
     // d'une ligne supprimée retombent au niveau de l'occurrence. C'est pour ça
     // que deleteLine ne renvoie aucun chemin de stockage à effacer, contrairement
     // à deleteOccurrence. Relevé sur le schéma — vérifié ici sur la base.
-    console.log('\n8. Photos d\'une ligne : SET NULL, pas CASCADE')
+    console.log('\n8. Photos d\'une ligne : detachees, jamais perdues')
     const ligneAvecPhotos = await db('ticket_photos')
       .whereNotNull('line_id')
       .groupBy('line_id')
