@@ -82,6 +82,7 @@ async function main() {
   const appelReunion = (chemin, opts = {}) => appel(chemin, { ...opts, racine: RACINE + '/meetings' })
   const appelRegistre = (cle, chemin, opts = {}) => appel(chemin, { ...opts, racine: RACINE + '/' + cle })
   const appelRevenu = (chemin, opts = {}) => appel(chemin, { ...opts, racine: RACINE + '/revenue' })
+  const appelRapport = (chemin, opts = {}) => appel(chemin, { ...opts, racine: RACINE + '/reports' })
 
   try {
     console.log('1. Authentification')
@@ -280,6 +281,44 @@ async function main() {
         role: 'manager', methode: 'PUT',
         corps: { entries: [{ fiscal_month: 99, revenue: 1 }] },
       })).status === 400)
+
+    console.log('\n10. Rapports enregistres')
+    //
+    // AUCUNE ecriture. Attention au piege : un viewer PEUT creer un rapport
+    // PRIVE — la regle le permet, et ce n est pas un trou (une configuration ne
+    // contient aucune donnee, l executer relit les occurrences avec les droits
+    // de celui qui l ouvre). On n envoie donc aucun POST qui aboutirait. Les
+    // deux refus essayes ici sont prononces par la ROUTE, avant le service,
+    // donc rien n atteint la base.
+    const mesRapports = await appelRapport('/', { role: 'manager' })
+    verifier('un manager lit ses rapports : 200', mesRapports.status === 200,
+      `${mesRapports.data?.total} rapport(s)`)
+    verifier('un viewer aussi : 200', (await appelRapport('/', { role: 'viewer' })).status === 200)
+
+    const partage = await db('saved_reports').where({ visibility: 'shared' }).first('id', 'name')
+    if (partage) {
+      verifier('un rapport partage se lit : 200',
+        (await appelRapport('/' + partage.id, { role: 'viewer' })).status === 200, partage.name)
+    } else {
+      console.log('  (aucun rapport partage — lecture par identifiant sautee)')
+    }
+
+    verifier('rapport inconnu : 404',
+      (await appelRapport('/' + UUID_RIEN, { role: 'admin' })).status === 404)
+
+    verifier('un cpm ne cree pas un rapport PARTAGE : 403',
+      (await appelRapport('/', {
+        role: 'cpm', methode: 'POST',
+        corps: { name: 'refuse', config: {}, visibility: 'shared' },
+      })).status === 403)
+
+    const priveAutrui = await db('saved_reports').where({ visibility: 'private' }).first('id', 'owner_id')
+    if (priveAutrui) {
+      verifier('un viewer ne modifie pas le rapport prive d autrui : 403',
+        (await appelRapport('/' + priveAutrui.id, { role: 'viewer', methode: 'PATCH', corps: {} })).status === 403)
+    } else {
+      console.log('  (aucun rapport prive — refus de modification saute)')
+    }
 
     console.log(`\n${echecs === 0 ? 'TOUT PASSE' : echecs + ' ECHEC(S)'}`)
   } finally {

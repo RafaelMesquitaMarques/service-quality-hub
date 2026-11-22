@@ -36,6 +36,8 @@ const { registryRepository } = require('../src/registries/repository')
 const registries = require('../src/registries/registries')
 const { revenueRepository } = require('../src/revenue/repository')
 const revenueService = require('../src/revenue/service')
+const { reportRepository } = require('../src/reports/repository')
+const reportService = require('../src/reports/service')
 
 function connectionString() {
   if (process.env.DATABASE_URL) return process.env.DATABASE_URL
@@ -574,6 +576,102 @@ async function main() {
 
     verifier('aucune ligne sonde n a survecu au rollback',
       Number((await db('monthly_revenue').where({ fiscal_year: FY_SONDE }).count({ n: '*' }).first()).n) === 0)
+
+    // ── 12. Rapports enregistres : visibilite et contraintes ────────────────
+    //
+    // Le modele d autorisation le plus fin du lot. Ce bloc ne verifie PAS les
+    // regles elles-memes — elles sont pures et testees sans base — mais que la
+    // base se comporte comme elles le supposent : les contraintes CHECK, et le
+    // filtre de lecture « les miens + les partages ».
+    console.log('\n12. Rapports enregistres : visibilite et contraintes — annules')
+    const deuxComptes = await db('user_profiles').whereNot('active', false).limit(2).pluck('id')
+    if (deuxComptes.length < 2) {
+      console.log('  (moins de deux comptes actifs — bloc saute)')
+    } else {
+      const [moi, autre] = deuxComptes
+      try {
+        await db.transaction(async (trx) => {
+          const repo = reportRepository(trx)
+          const auteur = { id: moi, role: 'manager' }
+
+          const { report } = await reportService.createReport({
+            repo, user: auteur,
+            payload: { name: SONDE, config: { filters: {}, columns: [] } },
+          })
+          verifier('le rapport est cree', !!report && !!report.id)
+          verifier('la visibilite par defaut est private', report.visibility === 'private')
+          verifier('le proprietaire vient de la session', report.owner_id === moi)
+          verifier('config revient en objet, pas en texte',
+            report.config && typeof report.config === 'object' && !Array.isArray(report.config),
+            typeof report.config)
+
+          const miens = await repo.findReadableBy(moi)
+          verifier('le rapport prive apparait pour son auteur',
+            miens.some(r => r.id === report.id))
+          const siens = await repo.findReadableBy(autre)
+          verifier('mais PAS pour quelqu un d autre',
+            !siens.some(r => r.id === report.id))
+
+          await reportService.updateReport({
+            repo, id: report.id, user: auteur, patch: { visibility: 'shared' },
+          })
+          const siens2 = await repo.findReadableBy(autre)
+          verifier('une fois partage, il apparait pour tout le monde',
+            siens2.some(r => r.id === report.id))
+
+          verifier('update sur un identifiant absent renvoie null',
+            (await repo.update(UUID_ABSENT, { name: 'x' })) === null)
+          verifier('remove sur un identifiant absent renvoie null',
+            (await repo.remove(UUID_ABSENT)) === null)
+
+          // Les contraintes CHECK, dans des points de reprise : on verifie que
+          // la base refuse bien ce que le service refuse avant elle.
+          const essayer = async (nom, ligne) => {
+            try {
+              await trx.transaction(async (sp) => {
+                await sp('saved_reports').insert({ ...ligne, owner_id: moi })
+              })
+              verifier(nom, false, 'AUCUNE erreur levee')
+            } catch (e) {
+              verifier(nom, /violates check constraint|constraint/i.test(e.message), e.message.slice(0, 55))
+            }
+          }
+          await essayer('la base refuse une visibilite hors private/shared',
+            { name: SONDE, visibility: 'public', config: {} })
+          await essayer('la base refuse un nom fait d espaces',
+            { name: '   ', visibility: 'private', config: {} })
+          // Pour atteindre la contrainte, il faut envoyer du TEXTE JSON : un
+          // tableau JS, lui, n y arrive jamais (voir juste apres).
+          await essayer('la base refuse une config qui n est pas un objet',
+            { name: SONDE, visibility: 'private', config: JSON.stringify([]) })
+
+          // Et voici pourquoi le service refuse les tableaux LUI-MEME, au lieu
+          // de s en remettre a la contrainte : le pilote pg convertit un
+          // tableau JS en syntaxe de tableau PostgreSQL — « {} » — que jsonb
+          // relit comme un OBJET vide. La contrainte passe donc, et la
+          // configuration est silencieusement remplacee par {}.
+          try {
+            await trx.transaction(async (sp) => {
+              const lignes = await sp('saved_reports')
+                .insert({ name: SONDE + ' tableau', visibility: 'private', config: [], owner_id: moi })
+                .returning('config')
+              const stocke = JSON.stringify(lignes[0].config)
+              verifier('un tableau JS devient {} en base, sans erreur — d ou le refus cote service',
+                stocke === '{}', stocke)
+              throw new Error('__SP__')
+            })
+          } catch (e) { if (e.message !== '__SP__') throw e }
+
+          const supprime = await reportService.deleteReport({ repo, id: report.id })
+          verifier('le rapport se supprime', supprime.report.id === report.id)
+
+          throw new Error('__ROLLBACK_VOULU__')
+        })
+      } catch (e) { if (e.message !== '__ROLLBACK_VOULU__') throw e }
+
+      verifier('aucun rapport sonde n a survecu au rollback',
+        Number((await db('saved_reports').where({ name: SONDE }).count({ n: '*' }).first()).n) === 0)
+    }
 
     console.log(`\n${echecs === 0 ? 'TOUT PASSE' : echecs + ' ECHEC(S)'}`)
   } finally {

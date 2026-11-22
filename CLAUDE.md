@@ -171,6 +171,21 @@ logic with no database dependency (`npm run test:api`):
   non-empty year needs an explicit `allowEmpty`, and two amounts for the same
   cell answer 409 instead of failing the whole insert.
 
+- `server/src/reports/` — the saved reports, the finest authorization model
+  of the lot and the first slice since occurrences whose rule depends on the
+  **row**, so it brings back `requireCanOn`. The RLS `USING` question (which
+  rows you may touch) is the route's; the `WITH CHECK` question (what state
+  the row may end in) is the service's, because it depends on the value asked
+  for. Hence the two cases everyone forgets: a **cpm who owns a shared report**
+  may edit it but not leave it shared, and an **admin** may fix someone else's
+  shared report but not make it private. `GET /api/reports` is the only route
+  with no authorization guard — there is no single row to decide on, the read
+  right **is** the SQL filter, with `readableBy` as the net.
+  **`config` must be rejected as an array by the service**: the `pg` driver
+  turns a JS array into PostgreSQL array syntax `{}`, which `jsonb` reads
+  back as an empty **object**, so the CHECK never sees an array and the config
+  is silently replaced by `{}`.
+
 Design notes and the endpoint inventory live in `docs/migration-azure/`.
 Target engine is **SQL Server** (see `docs/migration-azure/`). Its collation is
 case-insensitive but **codepage 1252, not UTF-8** — so every text column must be

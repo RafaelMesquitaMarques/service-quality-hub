@@ -16,12 +16,12 @@ Il complète [02-modele-autorisation.md](02-modele-autorisation.md), qui dit
 | Réunions | **fait** (2026-11-22) |
 | Référentiels (5 tables) | **fait** (2026-11-22) |
 | Revenus | **fait** (2026-11-22) |
-| Rapports enregistrés | à faire |
+| Rapports enregistrés | **fait** (2026-11-22) |
 | Utilisateurs | à faire |
 | Tableau de bord (`/dashboard`) | à faire |
 | Photos | en attente — la destination du stockage conditionne le dessin |
 
-276 tests sans base (`npm run test:api`), plus deux scripts qui vérifient
+300 tests sans base (`npm run test:api`), plus deux scripts qui vérifient
 contre la vraie base sans rien y changer : `npm run verify:repository`
 (tout ce qui écrit se passe dans une transaction annulée) et
 `npm run verify:routes` (aucune écriture — les requêtes de modification
@@ -149,12 +149,64 @@ PATCH  /photos/:id              DELETE /photos/:id
 La suppression doit retirer **le fichier stocké en plus de la ligne**, ce qui
 n'est pas garanti aujourd'hui.
 
-### Tableau de bord et rapports
+### Rapports enregistrés — **FAIT le 2026-11-22**
+
+```
+GET    /api/reports             les miens + les partagés
+POST   /api/reports
+GET    /api/reports/:id
+PATCH  /api/reports/:id
+DELETE /api/reports/:id
+```
+
+C'est la tranche au modèle d'autorisation le plus fin, et la première depuis
+les occurrences où la règle dépend du **contenu** de la ligne. D'où le retour
+de `requireCanOn` : appeler `requireCan` sur `savedReports` lèverait au
+démarrage du serveur, et c'est voulu — se tromper de garde est une erreur
+silencieuse autrement.
+
+La politique RLS distingue deux questions que `can()` seul ne peut pas
+exprimer, et les deux vivent maintenant à leur place :
+
+| | Question | Où |
+|---|---|---|
+| `USING` | quelles lignes vous pouvez toucher | la route, `requireCanOn` |
+| `WITH CHECK` | dans quel état la ligne a le droit de finir | le service |
+
+La seconde dépend de la valeur demandée, et elle produit les deux cas qu'on
+oublie : un **cpm propriétaire d'un rapport partagé** peut le modifier (USING
+passe) mais pas le laisser partagé — partager est réservé aux admins et
+managers ; un **admin** peut corriger le rapport partagé de quelqu'un d'autre
+mais pas le rendre privé — ce serait le confisquer.
+
+`GET /api/reports` est la seule route de la couche sans garde d'autorisation,
+et ce n'est pas un oubli : il n'y a pas de ligne unique sur laquelle décider.
+Le droit de lecture **est** le filtre, posé en SQL, et `readableBy` repasse
+ensuite dessus avec `policy.js` — le filet, au cas où la clause et la règle
+divergeraient.
+
+Un écart assumé : un rapport privé qui n'est pas le vôtre répond **403**, là où
+la RLS le rendait simplement invisible (donc 404). Le corps ne révèle rien du
+rapport, et faire mentir la couche sur l'existence d'une ligne l'obligerait à
+dupliquer la règle en SQL.
+
+#### Trouvé en vérifiant : un tableau JS devient `{}`, en silence
+
+`config` doit être un objet JSON — la base le vérifie
+(`jsonb_typeof(config) = 'object'`), et tout le moteur de rapports lit
+`config.filters`, `config.columns`. Le service le vérifie aussi, et on
+pourrait croire ce doublon inutile.
+
+Il ne l'est pas. Le pilote `pg` convertit un **tableau JS** en syntaxe de
+tableau PostgreSQL — `{}` — que `jsonb` relit comme un **objet vide**. La
+contrainte ne voit donc jamais un tableau : elle passe, et la configuration est
+silencieusement remplacée par `{}`. Constaté contre la vraie base le
+2026-11-22. Le refus côté service est la seule barrière réelle.
+
+### Reste à faire : tableau de bord et jeu de données
 ```
 GET    /dashboard?fiscal_year=  occurrences + lignes du périmètre, en une fois
 GET    /reports/dataset         le jeu de données complet
-GET    /saved-reports           POST   /saved-reports
-PATCH  /saved-reports/:id       DELETE /saved-reports/:id
 ```
 
 ### Revenus — **FAIT le 2026-11-22**
