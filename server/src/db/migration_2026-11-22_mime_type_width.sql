@@ -1,9 +1,15 @@
 -- Élargir ticket_photos.mime_type — 2026-11-22
 --
+-- APPLIQUÉE le 2026-11-22 sur la base de production (Supabase, projet
+-- service-quality-hub, branche main). Avant : character varying(50). Après :
+-- character varying(255), vérifié par relecture d'information_schema.
+-- Les 1 563 lignes sont inchangées — mime_type était NULL partout, et
+-- élargir un varchar ne réécrit aucune donnée.
+--
 -- POURQUOI
 --
--- La colonne accepte 50 caractères. Les types MIME des formats Office en font
--- davantage :
+-- La colonne acceptait 50 caractères. Les types MIME des formats Office en
+-- font davantage :
 --
 --   application/vnd.openxmlformats-officedocument.spreadsheetml.sheet      65
 --   application/vnd.openxmlformats-officedocument.wordprocessingml.document 71
@@ -25,10 +31,12 @@
 -- courant en fait 91) et la colonne reste `varchar` : aucune donnée
 -- existante n'est touchée, aucune contrainte n'est ajoutée.
 --
--- À APPLIQUER AVANT `npm run photos:migrate -- --apply`, sinon les 9 lignes
--- concernées (8 classeurs, 1 document Word) gardent `mime_type` à NULL. Le
--- script le signale et n'écrit rien pour elles plutôt que de les tronquer :
--- un type tronqué est un type faux, ce qui est pire que pas de type.
+-- Elle devait passer AVANT `npm run photos:migrate -- --apply`, sinon les 9
+-- lignes concernées (8 classeurs, 1 document Word) gardaient `mime_type` à
+-- NULL : le script les signale et n'écrit rien pour elles plutôt que de les
+-- tronquer, un type tronqué étant un type faux — pire que pas de type.
+--
+-- Depuis l'application, la répétition à blanc ne signale plus rien de ce côté.
 
 ALTER TABLE ticket_photos
   ALTER COLUMN mime_type TYPE varchar(255);

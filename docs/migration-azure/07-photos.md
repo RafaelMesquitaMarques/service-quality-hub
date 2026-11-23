@@ -107,16 +107,25 @@ du ressort d'un script de migration :
   dépôt du même genre serait refusé aujourd'hui**. Ce qui existe a été déposé
   avant cette règle.
 
-Et une migration de schéma est nécessaire pour eux :
-`migration_2026-11-22_mime_type_width.sql`. La colonne accepte **50**
+Et une migration de schéma était nécessaire pour eux :
+`migration_2026-11-22_mime_type_width.sql`. La colonne acceptait **50**
 caractères, les types Office en font jusqu'à **73**. Le script refuse de
 tronquer — un type tronqué est un type faux, ce qui est pire que pas de type —
-et nomme la migration dans son rapport.
+et nommait la migration dans son rapport.
+
+**APPLIQUÉE le 2026-11-22** sur la production (50 → 255, vérifié par
+relecture), et sur le conteneur SQL Server local pour que les deux restent
+comparables. Les 1 563 lignes sont inchangées : `mime_type` était NULL
+partout, et élargir un `varchar` ne réécrit aucune donnée. La répétition à
+blanc ne signale plus rien de ce côté — 1 538 types seraient désormais écrits.
+
+Le convertisseur n'a rien à apprendre : `schema-sqlserver.js` lit le catalogue
+PostgreSQL, donc une nouvelle conversion produira `nvarchar(255)` d'elle-même.
 
 ## À faire le jour du déménagement
 
-1. Appliquer `migration_2026-11-22_mime_type_width.sql` (Supabase, puis la
-   conversion la reprendra).
+1. ~~Appliquer `migration_2026-11-22_mime_type_width.sql`~~ — fait le
+   2026-11-22.
 2. Retélécharger le seau **le jour même**, pour ne pas rejouer les 24
    manquantes.
 3. Répétition à blanc, et **lire le rapport**.

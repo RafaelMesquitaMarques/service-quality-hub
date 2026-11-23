@@ -456,10 +456,10 @@ a row whose file could not be placed is **not** rewritten — it keeps the
 Supabase url, which still works. That makes the script resumable and
 idempotent. It also fills `mime_type`, which is NULL on all 1 563 rows: the
 public bucket used to guess the type, the authenticated route cannot, and
-without it the 25 videos would not play. Run
-`migration_2026-11-22_mime_type_width.sql` first — the column holds 50
-characters and the Office types need up to 73; the script refuses to truncate
-and says so. See `docs/migration-azure/07-photos.md`.
+without it the 25 videos would not play. `migration_2026-11-22_mime_type_width.sql` widened that column from 50 to 255
+(the Office types need up to 73) and was **applied on 2026-11-22**, on
+production and on the local SQL Server container; the script refuses to
+truncate rather than write a wrong type. See `docs/migration-azure/07-photos.md`.
 
 ### Deployment
 
