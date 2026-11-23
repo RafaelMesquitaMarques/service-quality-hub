@@ -309,6 +309,18 @@ logic with no database dependency (`npm run test:api`):
   confirmed in the screen, which then passes `allowEmpty`. Found on the way:
   the plant list — the grid's **columns** — swallowed its read error, and
   saving, which *replaces* the year, then wiped every per-plant amount.
+- **The Excel import** (2026-11-23) — `POST /api/occurrences/bulk` takes a
+  batch in **one transaction**, where the screen wrote 100 rows at a time and
+  a mid-import failure left nobody knowing where to resume. Lines are refused
+  there on purpose (the import only creates headers).
+  `insertOccurrences` chunks **by parameter count**, not by row count: SQL
+  Server caps at 2 100 parameters per statement and a multi-row INSERT spends
+  one per column per row, so 100 rows × ~20 columns would have been refused —
+  **on SQL Server only**, invisible until the engine change. Found on the way:
+  the duplicate check passed every SC number from the file in one `.in()`, so
+  a few hundred rows overflowed the url and the check failed silently exactly
+  when it mattered; both paths now batch, and the list takes an `sc_numbers`
+  filter capped at 200.
 - **Users** (2026-11-22) — ports the `user_profiles_guard_privileges` trigger
   (a non-admin may change only their **language**, even on their own profile)
   and `admin_remove_user` (delete if possible, **deactivate** if referenced;
@@ -433,9 +445,9 @@ nothing answers 404, never 200.
 go through the API layer, empty by default so nothing changes. Seven exist —
 `registries`, `revenue`, `meetings`, `dashboard`, `dataset`,
 `occurrences`, `users` — plus `all`. Outside the adapters the screens hold
-only 18 photo/storage calls (waiting on the file copy), two
-`supabase.auth.getSession()` (Supabase stays the authentication authority)
-and the Excel import's bulk insert.
+only 19 photo/storage calls (waiting on the file copy) and two
+`supabase.auth.getSession()` (Supabase stays the authentication authority).
+**Everything else goes through the API layer when the flag is up.**
 An area is a set of tables, not a screen: Référentiels covers two areas, and
 Réunions is half on `meetings` and half still on Supabase (its occurrences and
 lines belong to the area that has not switched yet). Never key the switch off `VITE_API_URL` alone — it is

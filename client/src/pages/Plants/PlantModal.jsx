@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { supabase } from '../../services/supabase'
+// Meme adaptateur que l onglet Usines des Referentiels : c est la meme table,
+// et le serveur y refuse deja un nom en double, insensible a la casse.
+import { registriesApi } from '../../services/registriesApi'
 import toast from 'react-hot-toast'
 
 const COUNTRIES = ['Vietnam','China','Canada','USA','France','Other']
@@ -29,17 +31,12 @@ export default function PlantModal({ plant, onClose }) {
     setSaving(true)
     try {
       if (isEdit) {
-        const { error } = await supabase
-          .from('plants')
-          .update({ ...form, updated_at: new Date().toISOString() })
-          .eq('id', plant.id)
-        if (error) throw error
+        // `updated_at` n est plus envoye : le serveur le pose lui-meme, et une
+        // colonne inconnue reviendrait dans `rejectedFields`.
+        await registriesApi.update('plants', plant.id, form)
         toast.success(t('plants.updated'))
       } else {
-        const { error } = await supabase
-          .from('plants')
-          .insert({ ...form })
-        if (error) throw error
+        await registriesApi.create('plants', form)
         toast.success(t('plants.created'))
       }
       onClose()

@@ -416,6 +416,52 @@ Hors adaptateurs, il ne reste dans les écrans que :
 | `supabase.auth.getSession()` | 2 | Supabase reste l'autorité d'authentification |
 | l'import Excel | 1 | insère des occurrences par lots, pas d'adresse |
 
+## Huitième : l'import Excel
+
+Le dernier chemin fonctionnel qui écrivait encore dans Supabase en direct,
+photos et authentification mises à part.
+
+### Un lot, une transaction
+
+L'import écrivait par lots de cent, directement. Si le troisième lot échouait,
+les deux premiers étaient déjà en base et personne ne savait où reprendre.
+`POST /api/occurrences/bulk` prend un lot entier dans **une** transaction : il
+passe ou il ne passe pas. L'import reste responsable de son découpage — ce qui
+ne le rend pas atomique dans son ensemble, mais rend chaque lot vérifiable.
+
+Les **lignes** y sont refusées explicitement : l'import ne crée que des
+en-têtes, et les ignorer en silence ferait croire qu'elles ont été écrites.
+
+### Le plafond de paramètres, encore
+
+`insertOccurrences` découpe par **nombre de paramètres**, pas par nombre de
+lignes. SQL Server plafonne à 2 100 par instruction, et un INSERT multi-lignes
+en consomme un par colonne et par ligne : l'import écrit une vingtaine de
+colonnes, donc cent lignes d'un coup auraient été refusées — **sur SQL Server
+seulement**, ce qui en aurait fait un défaut invisible jusqu'au changement de
+moteur. Le script de chargement avait déjà payé ce prix (45 lignes par lot).
+
+### Un défaut trouvé en chemin
+
+Le contrôle de doublons passait **tous** les numéros SC du fichier dans un seul
+`.in()`, donc dans l'adresse. Quelques centaines de lignes et l'adresse
+déborde : le contrôle échouait silencieusement au moment précis où il servait
+le plus. Il est maintenant découpé des deux côtés, par l'adaptateur, et la
+liste accepte un filtre `sc_numbers` borné à 200 par requête.
+
+## Où en est le front
+
+Hors adaptateurs, les écrans ne contiennent plus que ceci :
+
+| ce qui reste | combien | pourquoi |
+|---|---|---|
+| photos et stockage | 19 appels | attend la copie des fichiers sur le partage |
+| `supabase.auth.getSession()` | 2 | Supabase reste l'autorité d'authentification |
+
+**Tout le reste passe par la couche API quand le drapeau est levé.** Les deux
+qui restent ne sont pas des questions de code : l'une attend que les 1 590
+fichiers soient sur le partage, l'autre la réponse sur Entra ID.
+
 ## Ce qui est vérifié, et ce qui ne l'est pas
 
 Vérifié le 2026-11-22 :
@@ -428,11 +474,15 @@ Vérifié le 2026-11-22 :
   les deux moitiés se comprennent ;
 - `npm run build` — le bundle se construit (10 s sur C:).
 
-Et le 2026-11-22, au fil de la bascule : **123 contrôles** de `verify:routes`
-sur SQL Server (97 au départ ; deux pour `/meetings/links`, cinq pour les
-colonnes du tableau de bord et du jeu de données, onze pour les lignes en
-masse, quatre pour la piste d'audit, quatre pour les codes de refus),
-485 tests sans base.
+Et au fil de la bascule : **132 contrôles** de `verify:routes` sur SQL Server
+(97 au départ ; deux pour `/meetings/links`, cinq pour les colonnes du tableau
+de bord et du jeu de données, onze pour les lignes en masse, quatre pour la
+piste d'audit, quatre pour les codes de refus, neuf pour l'import en lot et le
+filtre par numéro SC), **493 tests** sans base.
+
+Les contrôles de l'import **n'écrivent rien** : les corps envoyés sont
+construits pour être refusés, le seul qui aboutit porte une liste vide, et le
+nombre d'occurrences est relu après le bloc pour le prouver.
 
 Les contrôles sur les colonnes méritent une mention : ils **lisent les listes
 dans le code du navigateur** et vérifient que le serveur rend chacune. Les trois
@@ -451,7 +501,7 @@ des identifiants. Reste donc à faire, par quelqu'un qui peut se connecter :
 lever le drapeau contre un serveur joignable et faire le tour des écrans.
 
 ```bash
-VITE_API_AREAS=registries,revenue,meetings,dashboard,dataset,occurrences,users
+VITE_API_AREAS=all
 ```
 
 - **Référentiels** : lister, créer, renommer, désactiver, supprimer (une entrée
@@ -486,11 +536,12 @@ VITE_API_AREAS=registries,revenue,meetings,dashboard,dataset,occurrences,users
    visibles : d'où les contrôles sur les colonnes.
 5. **Occurrences et lignes** — fait le 2026-11-22, piste d'audit comprise.
 6. **Comptes** — fait le 2026-11-22.
-7. **Photos** — la tranche serveur existe, et le script de migration aussi
+7. **Import Excel** — fait le 2026-11-23.
+8. **Photos** — la tranche serveur existe, et le script de migration aussi
    (`npm run photos:migrate`, voir `07-photos.md`). Il reste à l'exécuter
-   contre le vrai partage, ce qui demande d'abord une source à jour.
-8. **L'authentification**, qui attend la réponse sur Entra ID. L'**import
-   Excel** avec elle : il insère des occurrences par lots et n'a pas d'adresse.
+   contre le vrai partage, ce qui demande une source à jour **et** l'accès au
+   partage.
+9. **L'authentification**, qui attend la réponse sur Entra ID.
 
 Ce qui reste du front ne tient donc plus qu'à deux choses qui ne sont pas du
 code : la copie des photos, et la réponse sur Entra ID.
