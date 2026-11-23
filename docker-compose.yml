@@ -68,6 +68,11 @@ services:
       # the right place — it holds whether the API is started by compose, by
       # npm, or by hand.
       DATABASE_URL: ${DATABASE_URL:-}
+      # Le dialecte. Il DOIT accompagner la chaîne : une adresse « mssql://… »
+      # avec DB_CLIENT absent est lue par le pilote pg, qui échoue sur quelque
+      # chose qui ne nomme ni le moteur ni la variable manquante. Déclaré ici
+      # avec « pg » par défaut, donc rien ne change tant qu'on ne le pose pas.
+      DB_CLIENT: ${DB_CLIENT:-pg}
       JWT_SECRET: ${JWT_SECRET:-}
       # requireAuth reads the profile through supabase-js for now; it goes away
       # with the authentication slice.
