@@ -83,9 +83,47 @@ app.use((err, req, res, next) => {
 // un require de ce module démarre un serveur : impossible de tester les
 // routes en processus, et un script qui ne voulait que charger le module
 // reste suspendu.
+/**
+ * Les variables sans lesquelles l'API ne peut rien faire d'utile.
+ *
+ * Ce contrôle vivait dans `docker-compose.yml`, sous la forme
+ * `${VAR:?message}`. C'était le mauvais endroit : cette syntaxe fait échouer
+ * `docker compose config` quand la variable est absente — même pour un
+ * service derrière un profil inactif. Le contrôle de ports du pipeline rend le
+ * fichier pour lister ce que la VM expose ; il a reçu une erreur
+ * d'interpolation, conclu « aucun port », et rejeté la construction.
+ *
+ * Ici, l'exigence tient quel que soit le lanceur — compose, npm, ou la main —
+ * et elle ne rend le fichier illisible pour personne.
+ *
+ * Au DÉMARRAGE seulement : `verify:routes` et les tests importent ce module
+ * sans écouter, et n'ont pas tous ces besoins.
+ */
+const VARIABLES_REQUISES = [
+  ['DATABASE_URL', 'la base de données que la couche API interroge'],
+  ['JWT_SECRET', 'la clé qui vérifie les jetons — la même que celle qui les signe'],
+]
+
+function verifierEnvironnement(env = process.env) {
+  return VARIABLES_REQUISES
+    .filter(([nom]) => !env[nom] || !String(env[nom]).trim())
+    .map(([nom, role]) => `  ${nom} — ${role}`)
+}
+
 if (require.main === module) {
+  const manquantes = verifierEnvironnement()
+  if (manquantes.length > 0) {
+    console.error('Démarrage refusé : variable(s) d\'environnement absente(s).\n')
+    console.error(manquantes.join('\n'))
+    console.error('\nVoir .env.example. Mieux vaut ne pas démarrer que servir des')
+    console.error('500 à chaque requête sur une API qui ne joint rien.')
+    process.exit(1)
+  }
+
   const PORT = process.env.PORT || 3001
   app.listen(PORT, () => console.log(`SQH server running on port ${PORT}`))
 }
 
 module.exports = app
+// Exportée pour être testable sans démarrer quoi que ce soit.
+module.exports.verifierEnvironnement = verifierEnvironnement

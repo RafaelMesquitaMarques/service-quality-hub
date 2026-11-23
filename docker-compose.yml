@@ -54,14 +54,25 @@ services:
     environment:
       NODE_ENV: production
       PORT: 3001
-      # Required. `:?` makes compose refuse to start with a clear message
-      # rather than booting an API that cannot reach anything.
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required to run the api profile (see .env.example)}
-      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required to run the api profile — it must match the one the tokens are signed with}
+      # Required at RUNTIME, but declared plainly here — never with `:?`.
+      #
+      # `${VAR:?message}` makes `docker compose config` FAIL when the variable
+      # is absent, even for a service behind an inactive profile. The pipeline's
+      # port-security gate renders the file that way to list what the VM
+      # exposes; it got an interpolation error, concluded « aucun port », and
+      # rejected the build. One unset variable, and the whole file stops being
+      # readable by anything that only wants to look at it.
+      #
+      # The requirement has moved into the application: `server/src/app.js`
+      # refuses to start without these, with a message naming each one. That is
+      # the right place — it holds whether the API is started by compose, by
+      # npm, or by hand.
+      DATABASE_URL: ${DATABASE_URL:-}
+      JWT_SECRET: ${JWT_SECRET:-}
       # requireAuth reads the profile through supabase-js for now; it goes away
       # with the authentication slice.
       SUPABASE_URL: ${SUPABASE_URL:-https://kbunsdmpesivntujvuzi.supabase.co}
-      SUPABASE_SERVICE_KEY: ${SUPABASE_SERVICE_KEY:?SUPABASE_SERVICE_KEY is required to run the api profile}
+      SUPABASE_SERVICE_KEY: ${SUPABASE_SERVICE_KEY:-}
       # Same origin behind nginx, so no cross-origin request to allow.
       CORS_ORIGIN: ${CORS_ORIGIN:-}
       # Inside the container, always this path; the host side is the mount.
