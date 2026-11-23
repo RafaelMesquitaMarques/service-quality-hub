@@ -101,13 +101,26 @@ app.use((err, req, res, next) => {
  */
 const VARIABLES_REQUISES = [
   ['DATABASE_URL', 'la base de données que la couche API interroge'],
-  ['JWT_SECRET', 'la clé qui vérifie les jetons — la même que celle qui les signe'],
+]
+
+// Vérifier un jeton demande les CLÉS PUBLIQUES du projet, plus un secret
+// partagé : `SUPABASE_URL` suffit à en déduire l'adresse du JWKS, et
+// `AUTH_JWKS_URL` la donne directement. L'une des deux, pas les deux.
+const AU_MOINS_UNE = [
+  [['SUPABASE_URL', 'AUTH_JWKS_URL'],
+   'de quoi lire les clés publiques qui vérifient les jetons de session'],
 ]
 
 function verifierEnvironnement(env = process.env) {
-  return VARIABLES_REQUISES
-    .filter(([nom]) => !env[nom] || !String(env[nom]).trim())
-    .map(([nom, role]) => `  ${nom} — ${role}`)
+  const vide = (nom) => !env[nom] || !String(env[nom]).trim()
+  return [
+    ...VARIABLES_REQUISES
+      .filter(([nom]) => vide(nom))
+      .map(([nom, role]) => `  ${nom} — ${role}`),
+    ...AU_MOINS_UNE
+      .filter(([noms]) => noms.every(vide))
+      .map(([noms, role]) => `  ${noms.join(' ou ')} — ${role}`),
+  ]
 }
 
 if (require.main === module) {

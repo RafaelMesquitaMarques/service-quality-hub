@@ -1,6 +1,6 @@
-const jwt = require('jsonwebtoken')
 const { getKnex } = require('../db/knex')
 const { userRepository } = require('../users/repository')
+const { creerVerificateurJwks } = require('../auth/jwks')
 
 /**
  * Vérifie le jeton de session et attache le profil à la requête.
@@ -13,15 +13,15 @@ const { userRepository } = require('../users/repository')
  * rien nulle part pour le dire, puisque les deux répondaient correctement.
  *
  * Le JETON, lui, reste émis par Supabase : c'est l'autorité
- * d'authentification jusqu'à la tranche Entra ID. `JWT_SECRET` doit donc être
- * EXACTEMENT le secret dont Supabase signe ses jetons — pas « une clé » :
- * une autre fait répondre 401 à chaque requête, sans que rien d'autre ne soit
- * en cause et sans que le message le laisse deviner.
+ * d'authentification jusqu'à la tranche Entra ID. Il est signé en **ES256**,
+ * d'une clé privée que le projet garde, et se vérifie donc contre la clé
+ * PUBLIQUE publiée — voir `auth/jwks.js`, qui explique pourquoi le secret
+ * partagé `JWT_SECRET` ne vérifie plus rien ici.
  *
  * La lecture du profil est injectée pour que ce module — celui dont la panne
  * silencieuse coûte le plus cher — soit couvert sans base de données.
  */
-function creerRequireAuth({ lireProfil }) {
+function creerRequireAuth({ lireProfil, verifierJeton }) {
   return async function requireAuth(req, res, next) {
     const header = req.headers.authorization
     if (!header || !header.startsWith('Bearer ')) {
@@ -32,8 +32,12 @@ function creerRequireAuth({ lireProfil }) {
 
     let decoded
     try {
-      decoded = jwt.verify(token, process.env.JWT_SECRET)
-    } catch {
+      decoded = await verifierJeton(token)
+    } catch (e) {
+      // Un JWKS injoignable n'est pas un jeton invalide. Répondre 401 ferait
+      // chercher un problème de compte là où il y a un problème de réseau —
+      // et ferait reconnecter tout le monde pour rien.
+      if (e && e.status === 503) return next(e)
       return res.status(401).json({ error: 'Invalid or expired token' })
     }
 
@@ -69,10 +73,15 @@ function creerRequireAuth({ lireProfil }) {
   }
 }
 
+// Un seul vérificateur pour tout le processus : le JWKS est lu une fois et
+// gardé, pas relu à chaque requête.
+const verificateur = creerVerificateurJwks()
+
 const requireAuth = creerRequireAuth({
   // `getKnex()` à chaque requête, pas au chargement : rien ne se connecte au
   // simple `require` de ce module.
   lireProfil: (id) => userRepository(getKnex()).findForAuth(id),
+  verifierJeton: (jeton) => verificateur(jeton),
 })
 
 // Role-based access control factory

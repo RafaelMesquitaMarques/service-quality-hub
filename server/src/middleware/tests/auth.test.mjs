@@ -1,18 +1,14 @@
 // Le module dont la panne silencieuse coûte le plus cher : il décide, pour
 // CHAQUE requête, qui vous êtes. Il n'était couvert par rien, parce qu'il
-// lisait le profil chez Supabase ; maintenant que la lecture est injectée, il
-// se teste sans base ni réseau.
+// lisait le profil chez Supabase et vérifiait les jetons avec un secret ;
+// maintenant que les deux sont injectés, il se teste sans base ni réseau.
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 
 const require = createRequire(import.meta.url)
-const jwt = require('jsonwebtoken')
 const { creerRequireAuth, requireRole } = require('../auth.js')
-
-const SECRET = 'secret-de-test'
-process.env.JWT_SECRET = SECRET
 
 const PROFIL = {
   id: 'u-1', role: 'manager', active: true, email: 'a@b.c',
@@ -35,8 +31,16 @@ async function appeler(middleware, entetes = {}) {
   return { req, res, suivant, erreur }
 }
 
-const jeton = (sub, secret = SECRET) => jwt.sign({ sub }, secret, { expiresIn: '5m' })
-const avec = (profil) => creerRequireAuth({ lireProfil: async () => profil })
+const PORTEUR = { authorization: 'Bearer un.jeton.quelconque' }
+const avec = (profil, verifierJeton = async () => ({ sub: 'u-1' })) =>
+  creerRequireAuth({ lireProfil: async () => profil, verifierJeton })
+
+const refuse = (message = 'invalide') => async () => { throw new Error(message) }
+const indisponible = () => async () => {
+  const e = new Error('JWKS injoignable')
+  e.status = 503
+  throw e
+}
 
 test('requireAuth', async (t) => {
   await t.test('aucun en-tête : 401', async () => {
@@ -46,47 +50,53 @@ test('requireAuth', async (t) => {
   })
 
   await t.test('en-tête sans « Bearer » : 401', async () => {
-    const { res } = await appeler(avec(PROFIL), { authorization: jeton('u-1') })
+    const { res } = await appeler(avec(PROFIL), { authorization: 'un.jeton.quelconque' })
     assert.equal(res.code, 401)
   })
 
-  await t.test('jeton signé d\'un AUTRE secret : 401', async () => {
-    // Le cas exact d'un JWT_SECRET qui n'est pas celui de l'émetteur. Le
-    // message ne doit pas parler de compte : il n'y a pas de problème de
-    // compte.
-    const { res } = await appeler(avec(PROFIL), {
-      authorization: 'Bearer ' + jeton('u-1', 'un-autre-secret'),
-    })
+  await t.test('jeton refusé par la vérification : 401', async () => {
+    const { res, suivant } = await appeler(avec(PROFIL, refuse()), PORTEUR)
     assert.equal(res.code, 401)
+    assert.equal(suivant, false)
     assert.match(res.corps.error, /token/i)
   })
 
-  await t.test('jeton valide mais profil disparu : 401, pas 200', async () => {
-    const { res, suivant } = await appeler(avec(null), {
-      authorization: 'Bearer ' + jeton('u-1'),
+  await t.test('le profil n\'est même pas lu si le jeton est refusé', async () => {
+    let lu = false
+    const m = creerRequireAuth({
+      lireProfil: async () => { lu = true; return PROFIL },
+      verifierJeton: refuse(),
     })
+    await appeler(m, PORTEUR)
+    assert.equal(lu, false)
+  })
+
+  await t.test('JWKS injoignable : passé au gestionnaire d\'erreurs, PAS un 401', async () => {
+    // Un 401 ferait reconnecter tout le monde pour un problème de réseau.
+    const { res, erreur, suivant } = await appeler(avec(PROFIL, indisponible()), PORTEUR)
+    assert.equal(res.code, null)
+    assert.equal(suivant, false)
+    assert.equal(erreur.status, 503)
+  })
+
+  await t.test('jeton valide mais profil disparu : 401, pas 200', async () => {
+    const { res, suivant } = await appeler(avec(null), PORTEUR)
     assert.equal(res.code, 401)
     assert.equal(suivant, false)
   })
 
   await t.test('compte désactivé : 403', async () => {
-    const { res } = await appeler(avec({ ...PROFIL, active: false }), {
-      authorization: 'Bearer ' + jeton('u-1'),
-    })
+    const { res } = await appeler(avec({ ...PROFIL, active: false }), PORTEUR)
     assert.equal(res.code, 403)
   })
 
   await t.test('`active` à NULL reste refusé — comportement inchangé', async () => {
-    const { res } = await appeler(avec({ ...PROFIL, active: null }), {
-      authorization: 'Bearer ' + jeton('u-1'),
-    })
+    const { res } = await appeler(avec({ ...PROFIL, active: null }), PORTEUR)
     assert.equal(res.code, 403)
   })
 
   await t.test('profil actif : passe, et req.user porte le rôle et les perm_*', async () => {
-    const { req, res, suivant } = await appeler(avec(PROFIL), {
-      authorization: 'Bearer ' + jeton('u-1'),
-    })
+    const { req, res, suivant } = await appeler(avec(PROFIL), PORTEUR)
     assert.equal(res.code, null)
     assert.equal(suivant, true)
     assert.equal(req.user.id, 'u-1')
@@ -94,22 +104,22 @@ test('requireAuth', async (t) => {
     assert.equal(req.user.perm_edit_occurrence, true)
   })
 
-  await t.test('l\'id vient du JETON, pas du profil lu', async () => {
-    // Si les deux divergeaient, c'est le jeton qui dit de qui il s'agit.
-    const m = creerRequireAuth({ lireProfil: async () => ({ ...PROFIL, id: 'autre' }) })
-    const { req } = await appeler(m, { authorization: 'Bearer ' + jeton('u-1') })
+  await t.test('l\'id vient du JETON vérifié, pas du profil lu', async () => {
+    const m = creerRequireAuth({
+      lireProfil: async () => ({ ...PROFIL, id: 'autre' }),
+      verifierJeton: async () => ({ sub: 'u-1' }),
+    })
+    const { req } = await appeler(m, PORTEUR)
     assert.equal(req.user.id, 'u-1')
   })
 
-  await t.test('base injoignable : passé au gestionnaire d\'erreurs, pas un 401', async () => {
-    // Un 401 enverrait chercher un problème de compte là où il y a un
-    // problème de connexion.
-    const m = creerRequireAuth({ lireProfil: async () => { throw new Error('ECONNREFUSED') } })
-    const { res, erreur, suivant } = await appeler(m, {
-      authorization: 'Bearer ' + jeton('u-1'),
+  await t.test('base injoignable : passé au gestionnaire d\'erreurs', async () => {
+    const m = creerRequireAuth({
+      lireProfil: async () => { throw new Error('ECONNREFUSED') },
+      verifierJeton: async () => ({ sub: 'u-1' }),
     })
+    const { res, erreur } = await appeler(m, PORTEUR)
     assert.equal(res.code, null)
-    assert.equal(suivant, false)
     assert.match(erreur.message, /ECONNREFUSED/)
   })
 })

@@ -12,7 +12,8 @@
 #        is unchanged and keeps working with NO .env at all. Turning it on is
 #        deliberate:
 #            docker compose -p ai_checkmate --profile api up --build -d
-#        and it then REQUIRES DATABASE_URL and JWT_SECRET in .env.
+#        and it then REQUIRES DATABASE_URL (plus DB_CLIENT=mssql for SQL
+#        Server) in .env.
 #
 # That mirrors the front: `VITE_API_AREAS` decides which screens call the API,
 # and it is empty by default. Nothing switches by accident, on either side.
@@ -73,9 +74,17 @@ services:
       # chose qui ne nomme ni le moteur ni la variable manquante. Déclaré ici
       # avec « pg » par défaut, donc rien ne change tant qu'on ne le pose pas.
       DB_CLIENT: ${DB_CLIENT:-pg}
-      JWT_SECRET: ${JWT_SECRET:-}
-      # requireAuth reads the profile through supabase-js for now; it goes away
-      # with the authentication slice.
+      # NOT JWT_SECRET. Supabase signs its session tokens with a PRIVATE key
+      # and publishes the public one, so a shared secret verifies nothing —
+      # see server/src/auth/jwks.js. SUPABASE_URL is what yields the address of
+      # those public keys, which is why it now carries the whole verification.
+      # AUTH_JWKS_URL overrides it; AUTH_JWT_ISSUER overrides the expected
+      # issuer. Both exist so a test can serve its own keys and exercise the
+      # very same code path as production.
+      AUTH_JWKS_URL: ${AUTH_JWKS_URL:-}
+      # Only the OLD routes still need the service key, and they need it
+      # LAZILY: the client is built on first use, so as long as nothing calls
+      # them the variable may stay absent.
       SUPABASE_URL: ${SUPABASE_URL:-https://kbunsdmpesivntujvuzi.supabase.co}
       SUPABASE_SERVICE_KEY: ${SUPABASE_SERVICE_KEY:-}
       # Same origin behind nginx, so no cross-origin request to allow.

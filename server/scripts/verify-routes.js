@@ -16,7 +16,52 @@
 
 const path = require('path')
 const fs = require('fs')
+const httpNode = require('http')   // `http` nomme deja la plomberie du NAVIGATEUR, plus bas
+const crypto = require('crypto')
 const jwt = require('jsonwebtoken')
+
+/**
+ * UN JWKS LOCAL, pour eprouver LE VRAI CHEMIN de verification.
+ *
+ * Avant, ce script signait ses jetons en HS256 avec `JWT_SECRET`, et l API les
+ * verifiait de meme. Les 132 controles prouvaient donc que l API accepte les
+ * jetons que ce script fabrique — jamais qu elle accepte ceux de Supabase, qui
+ * arrivent en ES256. La suite etait coherente avec elle-meme et fausse sur le
+ * seul point qui compte : elle n a pas vu un 401 sur chaque requete reelle.
+ *
+ * Ici une paire de cles est generee pour la duree du controle et sa cle
+ * PUBLIQUE est servie sur un port ephemere. L API suit exactement le chemin de
+ * production — lire un JWKS, choisir la cle par `kid`, verifier en ES256,
+ * controler l emetteur — avec une autorite dont nous tenons la cle privee.
+ */
+async function autoriteLocale() {
+  const kid = 'verif-' + crypto.randomUUID()
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' })
+  const jwk = { ...publicKey.export({ format: 'jwk' }), kid, alg: 'ES256', use: 'sig' }
+
+  let lectures = 0
+  const serveur = httpNode.createServer((req, res) => {
+    lectures++
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ keys: [jwk] }))
+  })
+  await new Promise(r => serveur.listen(0, '127.0.0.1', r))
+  const port = serveur.address().port
+  const emetteur = `http://127.0.0.1:${port}`
+
+  // Posees AVANT la premiere requete. Le verificateur resout son adresse a sa
+  // premiere verification, justement pour que cela soit possible.
+  process.env.AUTH_JWKS_URL = `${emetteur}/.well-known/jwks.json`
+  process.env.AUTH_JWT_ISSUER = emetteur
+
+  return {
+    kid, emetteur, serveur,
+    lectures: () => lectures,
+    signer: (sub, options = {}) => jwt.sign({ sub, iss: emetteur }, privateKey,
+      { algorithm: 'ES256', keyid: kid, expiresIn: '5m', ...options }),
+    fermer: () => new Promise(r => serveur.close(r)),
+  }
+}
 
 /**
  * Les colonnes que le NAVIGATEUR lit vraiment, extraites de son propre code.
@@ -79,9 +124,9 @@ if (!process.env.DATABASE_URL) {
 if (!process.env.DATABASE_URL) {
   console.error('DATABASE_URL manquant.'); process.exit(2)
 }
-if (!process.env.JWT_SECRET) {
-  console.error('JWT_SECRET manquant : il sert à signer les jetons de test.'); process.exit(2)
-}
+// Plus besoin de JWT_SECRET : ce script signe desormais ses jetons avec sa
+// propre paire de cles et sert la cle publique sur un JWKS local, pour suivre
+// exactement le chemin de verification de la production.
 
 const app = require('../src/app')
 const { getKnex, closeKnex } = require('../src/db/knex')
@@ -106,7 +151,8 @@ async function main() {
   if (manquants.length) {
     console.error('Aucun compte actif pour : ' + manquants.join(', ')); process.exit(2)
   }
-  const jeton = (role) => jwt.sign({ sub: comptes[role] }, process.env.JWT_SECRET, { expiresIn: '5m' })
+  const autorite = await autoriteLocale()
+  const jeton = (role) => autorite.signer(comptes[role])
 
   const serveur = app.listen(0)
   await new Promise(r => serveur.once('listening', r))
@@ -820,9 +866,21 @@ async function main() {
         e.message.slice(0, 60))
     }
 
+    // La preuve que tout ce qui precede a suivi le VRAI chemin : l'API est
+    // allee lire le JWKS. Sans ce controle, la suite pourrait passer par un
+    // contournement et ne rien dire de la production — c'est exactement ce
+    // qui s'etait produit avec les jetons HS256 qu'elle se signait.
+    console.log('')
+    console.log('17. Le chemin de verification lui-meme')
+    verifier('l API est allee lire le JWKS', autorite.lectures() > 0,
+      autorite.lectures() + ' lecture(s)')
+    verifier('et une seule fois, pas a chaque requete', autorite.lectures() === 1,
+      autorite.lectures() + ' lecture(s)')
+
     console.log(`\n${echecs === 0 ? 'TOUT PASSE' : echecs + ' ECHEC(S)'}`)
   } finally {
     serveur.close()
+    await autorite.fermer()
     await closeKnex()
     process.exitCode = echecs ? 1 : 0
   }
