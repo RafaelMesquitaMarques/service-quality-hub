@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import service from '../service.js'
 
 const {
-  updateOccurrence, createOccurrence, deleteOccurrence,
+  updateOccurrence, createOccurrence, createOccurrences, deleteOccurrence,
   sanitizePatch, NotFoundError, IMMUTABLE_FIELDS,
 } = service
 
@@ -221,11 +221,89 @@ function fakeRepo2({ creee = { id: 'occ-neuve' }, lignes = [], chemins = [], sup
     calls,
     nomsAppeles: () => calls.map(c => c[0]),
     async insertOccurrence(row) { calls.push(['insertOccurrence', row]); return creee },
+    async insertOccurrences(rows) { calls.push(['insertOccurrences', rows]); return rows.map((r, i) => ({ ...r, id: 'occ-' + i })) },
     async insertLines(rows) { calls.push(['insertLines', rows]); return lignes },
     async findPhotoPaths(id) { calls.push(['findPhotoPaths', id]); return chemins },
     async deleteOccurrence(id) { calls.push(['deleteOccurrence', id]); return supprimee },
   }
 }
+
+describe('createOccurrences — l import Excel, un lot par transaction', () => {
+  test('l auteur vient de la session pour CHAQUE ligne du lot', async () => {
+    const repo = fakeRepo2()
+    await createOccurrences({
+      repo, user, now: HORLOGE,
+      rows: [{ quality_issue: 'a' }, { quality_issue: 'b', created_by: 'quelqu-un-dautre' }],
+    })
+    const [, ecrites] = repo.calls.find(c => c[0] === 'insertOccurrences')
+    assert.deepEqual(ecrites.map(r => r.created_by), [user.id, user.id])
+  })
+
+  test('les champs fiscaux sont refusés — la base les calcule', async () => {
+    // L import en envoie : ce sont des colonnes CALCULEES sur SQL Server, les
+    // ecrire y est une erreur. Et ce qui est refusé doit se dire.
+    const repo = fakeRepo2()
+    const r = await createOccurrences({
+      repo, user, now: HORLOGE,
+      rows: [{ quality_issue: 'a', fiscal_year: 2030, fiscal_month: 3 }],
+    })
+    const [, ecrites] = repo.calls.find(c => c[0] === 'insertOccurrences')
+    assert.deepEqual(Object.keys(ecrites[0]).sort(), ['created_by', 'quality_issue', 'updated_at'])
+    assert.deepEqual(r.rejectedFields.sort(), ['fiscal_month', 'fiscal_year'])
+  })
+
+  test('une liste vide n écrit rien, et ce n est pas une erreur', async () => {
+    const repo = fakeRepo2()
+    const r = await createOccurrences({ repo, user, now: HORLOGE, rows: [] })
+    assert.deepEqual(r.occurrences, [])
+    assert.equal(repo.calls.length, 0)
+  })
+
+  test('ce qui n est pas une liste est refusé', async () => {
+    const repo = fakeRepo2()
+    await assert.rejects(
+      () => createOccurrences({ repo, user, now: HORLOGE, rows: { quality_issue: 'a' } }),
+      /liste/)
+  })
+
+  test('un élément qui n est pas un objet est refusé, en disant lequel', async () => {
+    const repo = fakeRepo2()
+    await assert.rejects(
+      () => createOccurrences({ repo, user, now: HORLOGE, rows: [{ quality_issue: 'a' }, 'bidon'] }),
+      /occurrences\[1\]/)
+  })
+
+  test('les lignes ne passent pas par ici', async () => {
+    // L import ne crée que des en-têtes. Les ignorer en silence ferait croire
+    // qu elles ont été écrites.
+    const repo = fakeRepo2()
+    await assert.rejects(
+      () => createOccurrences({
+        repo, user, now: HORLOGE,
+        rows: [{ quality_issue: 'a', lines: [{ quality_issue: 'x' }] }],
+      }),
+      /lignes/)
+  })
+
+  test('un lot trop gros est refusé, avec le compte', async () => {
+    const repo = fakeRepo2()
+    const trop = Array.from({ length: 501 }, () => ({ quality_issue: 'a' }))
+    await assert.rejects(
+      () => createOccurrences({ repo, user, now: HORLOGE, rows: trop }),
+      /501/)
+  })
+
+  test('tout le lot part en UN appel au dépôt', async () => {
+    // C est ce qui le rend tout-ou-rien : un seul appel, dans la transaction
+    // de l appelant.
+    const repo = fakeRepo2()
+    await createOccurrences({
+      repo, user, now: HORLOGE,
+      rows: Array.from({ length: 50 }, (_, i) => ({ quality_issue: 'n' + i })),
+    })
+    assert.deepEqual(repo.calls.map(c => c[0]), ['insertOccurrences'])
+  })
+})
 
 describe('createOccurrence', () => {
   test('l auteur vient de la session, pas de la charge utile', async () => {

@@ -2,8 +2,9 @@ import { useState, useCallback } from 'react'
 import * as XLSX from 'xlsx'
 import { useTranslation } from 'react-i18next'
 import { PageHeader, Spinner } from '../../components/ui'
-import { supabase } from '../../services/supabase'
-import { getFiscalYear, getFiscalMonth } from '../../services/api'
+// L import ecrit par l adaptateur : cote couche API, chaque lot de cent est
+// une transaction. Supabase n est plus appele en direct ici.
+import { ticketApi, getFiscalYear, getFiscalMonth } from '../../services/api'
 import toast from 'react-hot-toast'
 
 // ── SAP S/4HANA column mapping ─────────────────────────────────────────────
@@ -214,14 +215,11 @@ export default function ImportPage() {
       })
       setErrors(errs)
 
-      // Check duplicates in DB
+      // Doublons deja en base. Le decoupage par lots vit dans l adaptateur :
+      // la liste entiere dans une adresse la faisait deborder des que le
+      // fichier depassait quelques centaines de lignes.
       const scNums = mapped.map(r => r.sc_number).filter(Boolean)
-      if (scNums.length) {
-        const { data: existing } = await supabase
-          .from('tickets').select('sc_number').in('sc_number', scNums)
-        const existingSet = new Set((existing || []).map(e => e.sc_number))
-        setDupes(existingSet)
-      }
+      if (scNums.length) setDupes(await ticketApi.existingScNumbers(scNums))
 
       setStep('preview')
     } catch (e) {
@@ -261,12 +259,15 @@ export default function ImportPage() {
         fiscal_month:     r.fiscal_month  || null,
       }))
 
+      // Cent a la fois. Cote couche API chaque lot est une TRANSACTION : il
+      // passe entier ou pas du tout. L import, lui, n est toujours pas
+      // atomique dans son ensemble — mais on sait desormais exactement combien
+      // de lots sont passes, au lieu de supposer.
       const BATCH = 100
       let imported = 0
       for (let i = 0; i < toInsert.length; i += BATCH) {
-        const { error } = await supabase.from('tickets').insert(toInsert.slice(i, i + BATCH))
-        if (error) throw error
-        imported += Math.min(BATCH, toInsert.length - i)
+        const { created } = await ticketApi.createMany(toInsert.slice(i, i + BATCH))
+        imported += created
       }
 
       setResult({ imported, skipped: rows.length - valid.length, errors: Object.keys(errors).length, dupes: dupes.size })

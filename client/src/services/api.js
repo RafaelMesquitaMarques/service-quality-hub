@@ -195,6 +195,61 @@ export const ticketApi = {
   },
 
   /**
+   * Parmi ces numéros SC, lesquels existent déjà ?
+   *
+   * Le contrôle de doublons de l'import. Découpé des DEUX côtés, et c'est une
+   * correction au passage : le chemin Supabase passait la liste entière dans
+   * un `.in()`, donc dans l'adresse — un fichier de quelques centaines de
+   * lignes la faisait dépasser, et le contrôle de doublons échouait
+   * silencieusement au moment précis où il servait le plus.
+   */
+  existingScNumbers: async (numeros) => {
+    const liste = [...new Set((numeros || []).map(n => String(n || '').trim()).filter(Boolean))]
+    const trouves = new Set()
+
+    for (const lot of lotsDIdentifiants(liste)) {
+      if (usesApi(ZONE_OCCURRENCES)) {
+        const reponse = await api.get('/api/occurrences', {
+          sc_numbers: lot.join(','), limit: 1000,
+        })
+        for (const o of reponse?.occurrences || []) if (o.sc_number) trouves.add(o.sc_number)
+      } else {
+        const { data, error } = await supabase
+          .from('tickets').select('sc_number').in('sc_number', lot)
+        if (error) throw error
+        for (const o of data || []) if (o.sc_number) trouves.add(o.sc_number)
+      }
+    }
+    return trouves
+  },
+
+  /**
+   * Crée un LOT d'occurrences — l'import Excel, et lui seul.
+   *
+   * Côté couche API, le lot entier tient dans une transaction : il passe ou il
+   * ne passe pas. Côté Supabase, c'est un INSERT multi-lignes, comme avant.
+   * Dans les deux cas, l'appelant découpe : cent à la fois, pour que l'écran
+   * puisse dire où il en est et qu'un échec ne reprenne pas tout.
+   *
+   * Les champs fiscaux ne partent pas sur le chemin de la couche API : la base
+   * les calcule, et sur SQL Server ce sont des colonnes CALCULÉES, où les
+   * écrire est une erreur.
+   */
+  createMany: async (rows) => {
+    if (!rows || rows.length === 0) return { created: 0 }
+
+    if (usesApi(ZONE_OCCURRENCES)) {
+      const nettoyees = rows.map(({ fiscal_year, fiscal_month, date_yyyy_mm, created_by, ...reste }) => reste)
+      const reponse = await api.post('/api/occurrences/bulk', { occurrences: nettoyees })
+      return { created: Number(reponse?.created ?? nettoyees.length) }
+    }
+
+    const { error } = await supabase.from('tickets').insert(rows)
+    if (error) throw error
+    return { created: rows.length }
+  },
+
+  /**
    * Supprime une occurrence.
    *
    * Les deux chemins diffèrent sur l'ORDRE, et c'est voulu. Le navigateur

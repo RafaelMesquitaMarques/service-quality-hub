@@ -13,7 +13,7 @@
 
 const { diffRows } = require('./history')
 // Erreurs partagées : un instanceof doit rester vrai d'une tranche à l'autre.
-const { NotFoundError } = require('../errors')
+const { NotFoundError, ValidationError } = require('../errors')
 
 // Champs qu'une requête ne peut jamais fixer, quoi qu'elle envoie.
 //
@@ -139,6 +139,54 @@ async function createOccurrence({ repo, header, lines = [], user, now = () => ne
   return { occurrence, lines: creees }
 }
 
+// Au-delà, c'est l'appelant qui doit découper : une transaction qui tient des
+// milliers de lignes garde ses verrous d'autant plus longtemps, et un échec
+// fait tout recommencer. L'import écrit par lots de cent.
+const IMPORT_MAX = 500
+
+/**
+ * Crée PLUSIEURS occurrences, dans UNE unité de travail.
+ *
+ * L'import Excel écrit aujourd'hui par lots de cent, directement : si le
+ * troisième lot échoue, les deux premiers sont déjà en base et personne ne
+ * sait où reprendre. Ici un lot est tout ou rien — ce qui ne rend pas l'import
+ * entier atomique, mais rend chaque lot vérifiable.
+ *
+ * Les LIGNES ne sont pas acceptées : l'import ne crée que des en-têtes, et
+ * l'historique importé n'en a jamais eu. Les refuser explicitement vaut mieux
+ * que de les ignorer en silence.
+ *
+ * @returns { occurrences, rejectedFields }
+ */
+async function createOccurrences({ repo, rows, user, now = () => new Date().toISOString() }) {
+  if (!Array.isArray(rows)) throw new ValidationError('occurrences doit être une liste')
+  if (rows.length === 0) return { occurrences: [], rejectedFields: [] }
+  if (rows.length > IMPORT_MAX) {
+    throw new ValidationError(
+      `occurrences : ${rows.length} éléments, maximum ${IMPORT_MAX} par requête`)
+  }
+
+  const rejected = new Set()
+  const horodatage = now()
+
+  const aEcrire = rows.map((ligne, i) => {
+    if (!ligne || typeof ligne !== 'object' || Array.isArray(ligne)) {
+      throw new ValidationError(`occurrences[${i}] doit être un objet`)
+    }
+    if ('lines' in ligne) {
+      throw new ValidationError(
+        `occurrences[${i}] : les lignes ne sont pas acceptées ici, une par une seulement`)
+    }
+    const { clean, rejected: refuses } = sanitizePatch(ligne)
+    refuses.forEach((c) => rejected.add(c))
+    // L'auteur vient de la session, comme pour une création unitaire.
+    return { ...clean, created_by: user ? user.id : null, updated_at: horodatage }
+  })
+
+  const occurrences = await repo.insertOccurrences(aEcrire)
+  return { occurrences, rejectedFields: [...rejected] }
+}
+
 /**
  * Supprime une occurrence.
  *
@@ -168,6 +216,7 @@ async function deleteOccurrence({ repo, id }) {
 module.exports = {
   updateOccurrence,
   createOccurrence,
+  createOccurrences,
   deleteOccurrence,
   sanitizePatch,
   NotFoundError,

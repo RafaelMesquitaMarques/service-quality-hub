@@ -24,6 +24,11 @@ const HISTORY = 'ticket_history'
 const LINES = 'occurrence_lines'
 const PHOTOS = 'ticket_photos'
 
+// Marge sous le plafond de 2 100 paramètres par instruction de SQL Server.
+// PostgreSQL en accepte davantage, mais écrire pour le plus strict des deux
+// évite un défaut qui n'apparaîtrait qu'après le changement de moteur.
+const PARAMETRES_MAX = 2000
+
 /**
  * Les colonnes d'`occurrence_lines` qu'une lecture a le droit de demander.
  *
@@ -84,6 +89,33 @@ function occurrenceRepository(trx) {
     async insertOccurrence(row) {
       const rows = await trx(TABLE).insert(row).returning('*')
       return rows && rows.length ? rows[0] : null
+    },
+
+    /**
+     * Création de PLUSIEURS occurrences, découpée par nombre de PARAMÈTRES.
+     *
+     * SQL Server plafonne à 2 100 paramètres par instruction, et un INSERT
+     * multi-lignes en consomme un par colonne et par ligne. L'import Excel
+     * écrit une vingtaine de colonnes : cent lignes d'un coup, et la requête
+     * est refusée — sur SQL Server seulement, ce qui en ferait un défaut
+     * invisible jusqu'au changement de moteur. Le script de chargement a déjà
+     * payé ce prix (45 lignes par lot).
+     *
+     * Le découpage est INTERNE et reste dans la transaction de l'appelant :
+     * les morceaux ne sont pas des lots séparés, ils tombent ensemble.
+     */
+    async insertOccurrences(rows) {
+      if (!rows || rows.length === 0) return []
+
+      const colonnes = new Set()
+      for (const r of rows) for (const c of Object.keys(r)) colonnes.add(c)
+      const parLot = Math.max(1, Math.floor(PARAMETRES_MAX / Math.max(colonnes.size, 1)))
+
+      const creees = []
+      for (let i = 0; i < rows.length; i += parLot) {
+        creees.push(...await trx(TABLE).insert(rows.slice(i, i + parLot)).returning('*'))
+      }
+      return creees
     },
 
     /** Création des lignes en un seul INSERT, pour ne pas multiplier les allers-retours. */

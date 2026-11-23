@@ -19,7 +19,7 @@ const {
 } = require('../occurrences/repository')
 const { fileStorage } = require('../photos/storage')
 const {
-  createOccurrence, updateOccurrence, deleteOccurrence,
+  createOccurrence, createOccurrences, updateOccurrence, deleteOccurrence,
 } = require('../occurrences/service')
 
 // Toute la surface exige une session. `requireAuth` refuse déjà les comptes
@@ -55,9 +55,24 @@ const LIMITE_MAX = 1000
  * propre au tableau de bord : il aura son endpoint, qui fera la jointure côté
  * serveur. La liste, elle, pagine.
  */
+// Même plafond et même raison que pour `/lines` : l'appelant découpe, et le
+// refus est explicite au lieu d'être une adresse trop longue refusée ailleurs.
+const SC_MAX = 200
+
 router.get('/', requireCan('read', 'occurrences'), async (req, res) => {
   const db = getKnex()
   const { search, date_from, date_to } = req.query
+
+  // `sc_numbers` sert au contrôle de doublons de l'import Excel : « parmi ces
+  // numéros, lesquels existent déjà ? ». Un filtre de liste, pas une adresse à
+  // part — c'est la même lecture, avec un critère de plus.
+  const scNumbers = String(req.query.sc_numbers || '')
+    .split(',').map((s) => s.trim()).filter(Boolean)
+  if (scNumbers.length > SC_MAX) {
+    return res.status(400).json({
+      error: `sc_numbers : ${scNumbers.length} valeurs, maximum ${SC_MAX} par requête`,
+    })
+  }
 
   const limite = req.query.limit === 'all'
     ? LIMITE_MAX
@@ -75,6 +90,7 @@ router.get('/', requireCan('read', 'occurrences'), async (req, res) => {
     // tel quel, et SQL Server le refuse. Vérifié le 2026-11-22 — le
     // commentaire qui était ici affirmait le contraire.
     if (search) q = whereInsensible(q, 'quality_issue', `%${search}%`)
+    if (scNumbers.length > 0) q = q.whereIn('sc_number', scNumbers)
     return q
   }
 
@@ -200,6 +216,34 @@ router.post('/', requireCan('create', 'occurrences'), async (req, res) => {
     }))
 
   res.status(201).json(resultat)
+})
+
+/**
+ * POST /api/occurrences/bulk — l'import Excel, un lot par requête.
+ *
+ * Corps : `{ occurrences: [ … ] }`. Tout le lot dans UNE transaction : si une
+ * ligne échoue, le lot entier est annulé. L'import en écrit cent à la fois,
+ * donc il reste responsable de son propre découpage — mais il sait désormais
+ * exactement ce qui est passé et ce qui ne l'est pas.
+ *
+ * Le droit est celui de CRÉER une occurrence, pas un droit d'import à part :
+ * écrire mille occurrences d'un coup ou une à la fois, c'est la même action.
+ */
+router.post('/bulk', requireCan('create', 'occurrences'), async (req, res) => {
+  const corps = req.body || {}
+
+  const resultat = await getKnex().transaction((trx) =>
+    createOccurrences({
+      repo: occurrenceRepository(trx),
+      rows: corps.occurrences,
+      user: req.user,
+    }))
+
+  res.status(201).json({
+    created: resultat.occurrences.length,
+    occurrences: resultat.occurrences,
+    rejectedFields: resultat.rejectedFields,
+  })
 })
 
 /**

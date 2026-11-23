@@ -166,6 +166,53 @@ async function main() {
       (recherche.data?.occurrences || []).length > 0 &&
       (recherche.data?.occurrences || []).every(o => /porte/i.test(o.quality_issue || '')))
 
+    // Le filtre par numero SC : le controle de doublons de l import Excel.
+    const avecSc = (liste.data?.occurrences || []).find(o => o.sc_number)
+    if (!avecSc) {
+      console.log('  (aucune occurrence avec numero SC — filtre non verifie)')
+    } else {
+      const parSc = await appel('/?sc_numbers=' + encodeURIComponent(avecSc.sc_number),
+        { role: 'manager' })
+      verifier('filtre par numero SC : 200', parSc.status === 200,
+        (parSc.data?.occurrences?.length ?? 0) + ' resultat(s)')
+      verifier('et il ne rend que ce numero',
+        (parSc.data?.occurrences || []).length > 0 &&
+        parSc.data.occurrences.every(o => o.sc_number === avecSc.sc_number))
+    }
+    verifier('trop de numeros SC : 400, explicitement',
+      (await appel('/?sc_numbers=' + Array.from({ length: 201 }, (_, i) => 'SC' + i).join(','),
+        { role: 'manager' })).status === 400)
+
+    console.log('\n3bis. Import en lot')
+    //
+    // AUCUNE ecriture : les corps envoyes sont construits pour etre refuses,
+    // et le seul qui aboutit porte une liste VIDE.
+    verifier('un viewer n importe pas : 403',
+      (await appel('/bulk', { role: 'viewer', methode: 'POST', corps: { occurrences: [] } })).status === 403)
+    verifier('une liste vide : 201 et zero cree, pas une erreur',
+      await (async () => {
+        const r = await appel('/bulk', { role: 'admin', methode: 'POST', corps: { occurrences: [] } })
+        return r.status === 201 && r.data?.created === 0
+      })())
+    verifier('ce qui n est pas une liste : 400',
+      (await appel('/bulk', { role: 'admin', methode: 'POST', corps: { occurrences: { a: 1 } } })).status === 400)
+    verifier('un lot trop gros : 400, avant d ecrire quoi que ce soit',
+      (await appel('/bulk', {
+        role: 'admin', methode: 'POST',
+        corps: { occurrences: Array.from({ length: 501 }, () => ({ quality_issue: 'x' })) },
+      })).status === 400)
+    verifier('des lignes dans un import : 400',
+      (await appel('/bulk', {
+        role: 'admin', methode: 'POST',
+        corps: { occurrences: [{ quality_issue: 'x', lines: [{ quality_issue: 'y' }] }] },
+      })).status === 400)
+
+    // Et la preuve que rien n a ete ecrit par ce bloc.
+    const apresImport = await appel('/?limit=1', { role: 'viewer' })
+    verifier('le nombre d occurrences n a pas bouge',
+      apresImport.data?.total === liste.data?.total,
+      `${liste.data?.total} -> ${apresImport.data?.total}`)
+
     console.log('\n4. Autorisation — les refus')
     verifier('un viewer ne crée pas : 403',
       (await appel('/', { role: 'viewer', methode: 'POST', corps: { quality_issue: 'x' } })).status === 403)
