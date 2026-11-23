@@ -448,6 +448,19 @@ See `docs/migration-azure/05-bascule-du-front.md`.
 share where photos live (`…\checkmate\dev`, `\qa` or `\prod`). The path
 itself is never written in this repository, which is public.
 
+`npm run photos:migrate -- --source <dir>` moves the bucket onto that share:
+it copies the files, then rewrites the absolute `supabase.co` urls to relative
+ones. **Dry run unless `--apply`, and the closing report is the part to read.**
+The ordering is the point: a file is copied *before* its row is rewritten, and
+a row whose file could not be placed is **not** rewritten — it keeps the
+Supabase url, which still works. That makes the script resumable and
+idempotent. It also fills `mime_type`, which is NULL on all 1 563 rows: the
+public bucket used to guess the type, the authenticated route cannot, and
+without it the 25 videos would not play. Run
+`migration_2026-11-22_mime_type_width.sql` first — the column holds 50
+characters and the Office types need up to 73; the script refuses to truncate
+and says so. See `docs/migration-azure/07-photos.md`.
+
 ### Deployment
 
 - Frontend: Vercel (auto-deploy from `main`) — `client/vercel.json` configures SPA routing

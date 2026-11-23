@@ -486,8 +486,9 @@ VITE_API_AREAS=registries,revenue,meetings,dashboard,dataset,occurrences,users
    visibles : d'où les contrôles sur les colonnes.
 5. **Occurrences et lignes** — fait le 2026-11-22, piste d'audit comprise.
 6. **Comptes** — fait le 2026-11-22.
-7. **Photos** — la tranche serveur existe ; la bascule du front attend la copie
-   des 1 590 fichiers sur le partage et la réécriture des 1 546 URL absolues.
+7. **Photos** — la tranche serveur existe, et le script de migration aussi
+   (`npm run photos:migrate`, voir `07-photos.md`). Il reste à l'exécuter
+   contre le vrai partage, ce qui demande d'abord une source à jour.
 8. **L'authentification**, qui attend la réponse sur Entra ID. L'**import
    Excel** avec elle : il insère des occurrences par lots et n'a pas d'adresse.
 

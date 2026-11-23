@@ -18,6 +18,7 @@
     "load:sqlserver": "node server/scripts/load-sqlserver.js",
     "views:sqlserver": "node server/scripts/views-sqlserver.js",
     "verify:schema-sqlserver": "node server/scripts/verify-schema-sqlserver.js",
+    "photos:migrate": "node server/scripts/migrate-photos.js",
     "verify:repository": "node server/scripts/verify-repository.js",
     "verify:routes": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON server/scripts/verify-routes.js"
   },

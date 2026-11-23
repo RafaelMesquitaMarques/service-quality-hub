@@ -638,7 +638,7 @@ async function main() {
     console.log('\n15. Photos d occurrence')
     //
     // AUCUNE ecriture : le seul POST envoye est refuse par la route.
-    const photoTemoin = await db('ticket_photos').whereNotNull('ticket_id').first('id', 'ticket_id')
+    const photoTemoin = await db('ticket_photos').whereNotNull('ticket_id').first('id', 'ticket_id', 'path')
 
     if (!photoTemoin) {
       console.log('  (aucune photo en base — bloc saute)')
@@ -665,14 +665,52 @@ async function main() {
       if (!process.env.PHOTO_STORAGE_ROOT) {
         console.log('  (PHOTO_STORAGE_ROOT absent — lecture du fichier non verifiee)')
       } else {
-        // Les fichiers vivent encore dans le seau Supabase : sur le partage,
-        // ils sont absents. Une ligne qui pointe vers un fichier manquant doit
-        // repondre 404, pas 500 — c est aussi le cas des 7 lignes orphelines
-        // relevees le 2026-11-18.
-        const contenu = await appel(`${base}/${photoTemoin.id}/content`,
-          { role: 'admin', racine: RACINE + '/occurrences' })
-        verifier('fichier absent du partage : 404, jamais 500',
-          contenu.status === 404, 'recu ' + contenu.status)
+        // Ce controle DECIDE DEPUIS LE DISQUE, et non depuis une hypothese sur
+        // l etat de la migration. Avant `photos:migrate`, le partage est vide ;
+        // apres, il porte les fichiers copies — et des lignes restent sans
+        // fichier, par choix (voir migrate-photos.js). Les deux cas doivent
+        // etre vrais, et le controle ecrit en supposant l un des deux vieillit
+        // le jour ou l autre arrive. C est exactement ce qui s est produit.
+        const stockage = require('../src/photos/storage').fileStorage()
+        const existe = async (chemin) => {
+          try { return await stockage.exists(chemin) } catch { return false }
+        }
+        const lireContenu = async (occurrenceId, photoId) => {
+          // `appel` tente de lire du JSON : pour des octets, il faut y aller
+          // directement, sinon on ne saurait pas s il en est arrive.
+          const r = await fetch(
+            `${RACINE}/occurrences/${occurrenceId}/photos/${photoId}/content`,
+            { headers: { Authorization: 'Bearer ' + jeton('admin') } })
+          const octets = r.status === 200 ? (await r.arrayBuffer()).byteLength : 0
+          return { status: r.status, octets, type: r.headers.get('content-type') }
+        }
+
+        const temoin = await lireContenu(photoTemoin.ticket_id, photoTemoin.id)
+        if (await existe(photoTemoin.path)) {
+          verifier('un fichier du partage est servi : 200, avec des octets',
+            temoin.status === 200 && temoin.octets > 0,
+            `${temoin.octets} octet(s), ${temoin.type}`)
+        } else {
+          verifier('fichier absent du partage : 404, jamais 500',
+            temoin.status === 404, 'recu ' + temoin.status)
+        }
+
+        // L autre cas, s il se presente. Le balayage est plafonne : sur un
+        // partage reseau, 1 500 appels systeme coutent cher pour un controle.
+        const candidates = await db('ticket_photos')
+          .whereNotNull('path').whereNotNull('ticket_id')
+          .select('id', 'ticket_id', 'path').limit(400)
+        let sansFichier = null
+        for (const p of candidates) {
+          if (!await existe(p.path)) { sansFichier = p; break }
+        }
+        if (!sansFichier) {
+          console.log('  (toutes les lignes examinees ont leur fichier — second cas non verifie)')
+        } else {
+          const vide = await lireContenu(sansFichier.ticket_id, sansFichier.id)
+          verifier('une ligne SANS fichier : 404, jamais 500',
+            vide.status === 404, 'recu ' + vide.status)
+        }
       }
     }
 
