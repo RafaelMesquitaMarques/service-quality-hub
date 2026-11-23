@@ -33,6 +33,20 @@ function userRepository(trx) {
         .select([...COLONNES.map(c => `${TABLE}.${c}`), `${USINES}.name as plant_name`])
     },
 
+    /**
+     * Le profil tel que l'authentification en a besoin : les colonnes, et
+     * RIEN d'autre — pas de jointure sur l'usine, parce que celle-ci est lue
+     * à CHAQUE requête et que `plant_name` n'a jamais servi à décider d'un
+     * droit.
+     *
+     * Elle existe à part de `findForRead` pour cette raison seule : l'une
+     * sert un écran, l'autre sert toutes les requêtes.
+     */
+    async findForAuth(id) {
+      const row = await trx(TABLE).where({ id }).first(COLONNES)
+      return row || null
+    },
+
     async findForRead(id) {
       const row = await trx(TABLE)
         .leftJoin(USINES, `${USINES}.id`, `${TABLE}.plant_id`)
