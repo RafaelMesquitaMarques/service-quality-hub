@@ -1,0 +1,64 @@
+# Monter le partage de fichiers DEPUIS LE CONTENEUR, en CIFS.
+#
+# Copier en `docker-compose.override.yml` à côté du `docker-compose.yml`, et
+# remplir les variables dans le `.env` (le même que celui qui porte
+# `DATABASE_URL`). Compose fusionne ce fichier AUTOMATIQUEMENT s'il est
+# présent : rien à changer dans la commande de déploiement.
+#
+# ─── Pourquoi un fichier à part, et pas dans docker-compose.yml ──────────────
+#
+# Ce dépôt est PUBLIC. Ni le nom du serveur de fichiers, ni le chemin du
+# partage, ni le compte qui y accède n'ont à y figurer — même en valeur par
+# défaut. Ce modèle ne contient donc que des marque-places, et le vrai fichier
+# reste sur la VM, comme le `.env`. Le `.gitignore` empêche de le committer
+# par mégarde.
+#
+# ─── Pourquoi le conteneur monte lui-même ───────────────────────────────────
+#
+# Le partage est joignable depuis les VM mais n'y est pas monté, et le TI
+# préfère ne pas maintenir une entrée de `fstab` par environnement. Le montage
+# vit donc dans la pile applicative : une déclaration, les mêmes valeurs
+# partout, et rien à refaire quand une VM est recréée.
+#
+# `!override` REMPLACE la liste de volumes du service au lieu de s'y ajouter.
+# Sans lui, les deux déclarations viseraient `/data/photos` et Compose
+# refuserait.
+#
+# ─── Ce qu'il faut dans le .env ─────────────────────────────────────────────
+#
+#   PHOTO_SHARE_DEVICE=//<serveur-de-fichiers>/<partage>/checkmate/dev
+#   PHOTO_SHARE_USER=<compte de service ayant accès à ce dossier>
+#   PHOTO_SHARE_PASSWORD=<son mot de passe>
+#   PHOTO_SHARE_DOMAIN=<le domaine>
+#
+# `PHOTO_STORAGE_PATH` ne sert plus quand cet override est en place : c'est ce
+# volume qui fournit `/data/photos`. Et `PHOTO_STORAGE_ROOT` reste
+# `/data/photos` côté conteneur, inchangé — l'application ne sait pas d'où
+# viennent les fichiers, et c'est voulu.
+#
+# Le sous-dossier d'environnement est dans `PHOTO_SHARE_DEVICE` : `…/dev` sur
+# le DEV, `…/qa` sur la QA, `…/prod` en production. Se tromper ici ferait lire
+# et écrire les photos d'un autre environnement, sans qu'aucune erreur ne le
+# signale.
+
+services:
+  api:
+    volumes: !override
+      - photos:/data/photos
+
+volumes:
+  photos:
+    driver: local
+    driver_opts:
+      type: cifs
+      device: ${PHOTO_SHARE_DEVICE}
+      # `uid`/`gid` 1000 : l'utilisateur `node` de l'image, qui écrit les
+      # photos. Sans eux, le partage est monté en root et l'application ne
+      # peut pas y écrire — elle répondrait par une erreur de permission à
+      # chaque téléversement, en lisant très bien les fichiers existants.
+      #
+      # `vers=3.0` : à ajuster si le serveur impose autre chose. Une version
+      # refusée donne « mount error(95) », qui ne dit pas laquelle attendre.
+      o: >-
+        username=${PHOTO_SHARE_USER},password=${PHOTO_SHARE_PASSWORD},domain=${PHOTO_SHARE_DOMAIN},
+        vers=3.0,uid=1000,gid=1000,file_mode=0660,dir_mode=0770,nosetuids

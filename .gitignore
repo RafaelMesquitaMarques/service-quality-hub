@@ -1,4 +1,33 @@
+# Ce dépôt est PUBLIC. Ce fichier existe surtout pour empêcher d'y ajouter par
+# mégarde des valeurs qui n'ont rien à y faire.
+#
+# ATTENTION : `.gitignore` n'a aucun effet sur un fichier DÉJÀ SUIVI.
+# `server/.env` et `client/.env.local` le sont depuis longtemps et le restent ;
+# les lister ici ne les retire pas et ne les protège pas. Leur sort est un
+# sujet à part (voir docs/migration-azure/), qui demande de vérifier d'abord
+# que rien en production ne dépend de leur présence dans le dépôt.
+
+# Le vrai fichier d'override porte le chemin du partage interne et le mot de
+# passe du compte de service. Le modèle, lui, est suivi : il ne contient que
+# des marque-places.
+docker-compose.override.yml
+docker-compose.override.yaml
+
+# Les .env d'environnement, pour ceux qui ne sont pas déjà suivis.
+.env
+.env.local
+.env.*.local
+
+# Dossier de repli du volume des photos sur un poste de travail.
+.photos/
+
+# Dépendances et produits de construction.
 node_modules/
 dist/
-# docker compose's .env (local machine or Azure VM), template in .env.example
-/.env
+build/
+
+# Journaux et fichiers temporaires d'éditeur.
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
