@@ -101,6 +101,47 @@ export const photosApi = {
   },
 
   /**
+   * Remplace le CONTENU d'une photo : l'annotation.
+   *
+   * La ligne garde son identifiant et son rattachement ; seul le fichier
+   * change. C'est la seule operation des photos qui demandait une route a
+   * elle : l'imiter avec « creer puis supprimer » aurait fait deux ecritures
+   * sans transaction, dont l'echec de la seconde laisse la photo en double.
+   *
+   * Cote API, le serveur ecrit un NOUVEAU fichier et efface l'ancien apres la
+   * validation. Cote Supabase, l'ecran ecrase en place (`upsert`), faute de
+   * mieux — c'est precisement ce que la bascule corrige.
+   *
+   * @param {Blob|File} fichier  l'image annotee
+   * @param {{path?: string}} options  `path` ne sert qu'au chemin Supabase
+   */
+  replaceContent: async (occurrenceId, photoId, fichier, { path } = {}) => {
+    if (usesApi(ZONE)) {
+      const form = new FormData()
+      form.append('file', fichier, fichier.name || 'annotation.jpg')
+      const reponse = await api.putForm(
+        `/api/occurrences/${occurrenceId}/photos/${photoId}/content`, form)
+      return reponse?.photo || null
+    }
+
+    if (!path) throw new Error('chemin manquant pour remplacer le fichier')
+    // Toujours le meme chemin de base, pour ne pas empiler les « _annotated ».
+    const racine = path.replace(/_annotated(\.jpg)?$/, '').replace(/\.[^.]+$/, '')
+    const nouveau = `${racine}_annotated.jpg`
+
+    const { error: errFichier } = await supabase.storage.from(SEAU)
+      .upload(nouveau, fichier, { upsert: true, contentType: 'image/jpeg' })
+    if (errFichier) throw errFichier
+
+    const { data: url } = supabase.storage.from(SEAU).getPublicUrl(nouveau)
+    const { data, error } = await supabase.from(TABLE)
+      .update({ url: url.publicUrl, path: nouveau })
+      .eq('id', photoId).select().single()
+    if (error) throw error
+    return data
+  },
+
+  /**
    * Supprime la ligne ET le fichier.
    *
    * Les deux chemins vont dans un ORDRE INVERSE, volontairement. Côté API, la

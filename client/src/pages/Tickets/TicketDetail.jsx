@@ -451,40 +451,15 @@ function LineCard({ line, occurrenceId, onUpdate, onDelete, plants, status, t, c
 
   const saveAnnotationMut = useMutation({
     mutationFn: async ({ photoId, path, dataUrl }) => {
-      // Convert dataUrl to blob
-      const arr  = dataUrl.split(',')
-      const mime = arr[0].match(/:(.*?);/)[1]
-      const bstr = atob(arr[1])
-      let n = bstr.length
-      const u8arr = new Uint8Array(n)
-      while (n--) u8arr[n] = bstr.charCodeAt(n)
-      const blob = new Blob([u8arr], { type: mime })
+      // Le canevas rend un dataUrl ; l'adaptateur veut un fichier.
+      const [entete, donnees] = dataUrl.split(',')
+      const mime = entete.match(/:(.*?);/)[1]
+      const brut = atob(donnees)
+      const octets = new Uint8Array(brut.length)
+      for (let i = 0; i < brut.length; i++) octets[i] = brut.charCodeAt(i)
+      const fichier = new File([octets], 'annotation.jpg', { type: mime })
 
-      // NOTE : ce chemin reste sur Supabase, volontairement.
-      //
-      // Annoter REMPLACE le fichier en place (`upsert: true`) et garde la
-      // meme ligne. L'API ne sait faire que creer et supprimer : l'imiter
-      // demanderait de televerser une nouvelle photo puis d'effacer
-      // l'ancienne — deux ecritures sans transaction, dont l'echec de la
-      // seconde laisserait la photo en double. Il manque une route qui
-      // remplace le CONTENU d'une photo existante ; tant qu'elle n'existe pas,
-      // mieux vaut un chemin honnete qu'une imitation fragile.
-      //
-      // Usar sempre o mesmo path base (remove _annotated se já existir)
-      const basePath = path.replace(/_annotated(\.jpg)?$/, '').replace(/\.[^.]+$/, '')
-      const newPath  = basePath + '_annotated.jpg'
-
-      const { error: upErr } = await supabase.storage
-        .from('ticket-photos')
-        .upload(newPath, blob, { upsert: true, contentType: 'image/jpeg' })
-      if (upErr) throw upErr
-
-      const { data: urlData } = supabase.storage.from('ticket-photos').getPublicUrl(newPath)
-      const { error: dbErr } = await supabase
-        .from('ticket_photos')
-        .update({ url: urlData.publicUrl, path: newPath })
-        .eq('id', photoId)
-      if (dbErr) throw dbErr
+      await photosApi.replaceContent(occurrenceId, photoId, fichier, { path })
     },
     onSuccess: () => { refetchPhotos(); setAnnotating(null); toast.success(t('common.save')) },
     onError: (e) => { console.error('Annotation save error:', e); toast.error(e?.message || t('common.error')) },

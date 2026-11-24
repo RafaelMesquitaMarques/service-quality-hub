@@ -16,7 +16,7 @@ const { gardeUuidParam, exigerUuids, estUuid } = require('../middleware/uuid')
 const { getKnex } = require('../db/knex')
 const { photoRepository } = require('../photos/repository')
 const { fileStorage, TAILLE_MAX } = require('../photos/storage')
-const { listPhotos, getPhoto, attachPhoto, deletePhoto } = require('../photos/service')
+const { listPhotos, getPhoto, attachPhoto, replacePhotoContent, deletePhoto } = require('../photos/service')
 const { ValidationError } = require('../errors')
 
 // `requireAuth` vient du routeur parent. `id` vient de son chemin de montage,
@@ -141,6 +141,44 @@ router.get('/:photoId/content', requireCan('read', 'photos'), async (req, res, n
  * d'effacement ne doit pas défaire une suppression déjà validée : il laisse un
  * fichier que plus rien ne référence.
  */
+/**
+ * PUT /api/occurrences/:id/photos/:photoId/content — remplace le fichier.
+ *
+ * L'annotation d'une photo : la ligne garde son identifiant, son rattachement
+ * a sa ligne d'occurrence et sa place dans l'ecran ; seul le fichier change.
+ *
+ * Meme ordonnancement que partout ailleurs dans cette tranche : le nouveau
+ * fichier est ecrit AVANT la ligne, puis l'ANCIEN est efface APRES le commit.
+ * L'effacer avant rendrait une coupure irreparable — la ligne pointerait vers
+ * un fichier qui n'existe plus, et l'original serait deja parti.
+ */
+router.put('/:photoId/content', requireCan('update', 'photos'), recevoirFichier,
+  async (req, res) => {
+    if (!req.file) throw new ValidationError('Aucun fichier recu (champ « file »)')
+
+    const resultat = await getKnex().transaction((trx) =>
+      replacePhotoContent({
+        repo: photoRepository(trx),
+        storage: fileStorage(),
+        occurrenceId: req.params.id,
+        photoId: req.params.photoId,
+        file: req.file,
+      }))
+
+    let ancienEfface = false
+    if (resultat.ancienChemin) {
+      try {
+        ancienEfface = await fileStorage().remove(resultat.ancienChemin)
+      } catch (e) {
+        // La ligne pointe deja vers le nouveau fichier : l'ancien ne gene
+        // personne, il occupe seulement de la place. On le dit sans echouer.
+        console.warn(`photo ${req.params.photoId} : ancien fichier non efface — ${e.message}`)
+      }
+    }
+
+    res.json({ photo: resultat.photo, previousFileRemoved: ancienEfface })
+  })
+
 router.delete('/:photoId', requireCan('delete', 'photos'), async (req, res) => {
   const resultat = await getKnex().transaction((trx) =>
     deletePhoto({

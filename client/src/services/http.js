@@ -141,6 +141,7 @@ export function createHttpClient({ baseUrl = '', getToken = async () => null, fe
     get: (chemin, params) => appeler('GET', chemin, { params }),
     post: (chemin, body, params) => appeler('POST', chemin, { body, params }),
     postForm: (chemin, form, params) => appeler('POST', chemin, { form, params }),
+    putForm: (chemin, form, params) => appeler('PUT', chemin, { form, params }),
     patch: (chemin, body, params) => appeler('PATCH', chemin, { body, params }),
     put: (chemin, body, params) => appeler('PUT', chemin, { body, params }),
     del: (chemin, params) => appeler('DELETE', chemin, { params }),

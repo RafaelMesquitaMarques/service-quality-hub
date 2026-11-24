@@ -807,6 +807,26 @@ async function main() {
       }
     }
 
+    // Le REMPLACEMENT du contenu d'une photo — l'annotation.
+    //
+    // AUCUNE ecriture : seuls les refus sont envoyes. Un remplacement qui
+    // aboutirait deposerait un fichier sur le partage et reecrirait une ligne,
+    // ce qu'un controle n'a pas a faire.
+    if (photoTemoin) {
+      const basePh = `/${photoTemoin.ticket_id}/photos`
+      verifier('un viewer ne remplace pas une photo : 403',
+        (await appel(`${basePh}/${photoTemoin.id}/content`, { role: 'viewer', methode: 'PUT' })).status === 403)
+      verifier('sans fichier : 400, explicitement',
+        (await appel(`${basePh}/${photoTemoin.id}/content`, { role: 'admin', methode: 'PUT' })).status === 400)
+      verifier('un identifiant de photo malforme : 404, jamais 500',
+        (await appel(`${basePh}/pas-un-uuid/content`, { role: 'admin', methode: 'PUT' })).status === 404)
+
+      // Et la preuve que ce bloc n'a rien change.
+      const apresPh = await db('ticket_photos').where({ id: photoTemoin.id }).first('path')
+      verifier('le chemin du fichier temoin n a pas bouge',
+        apresPh && apresPh.path === photoTemoin.path)
+    }
+
     console.log('\n16. La plomberie du NAVIGATEUR contre ce serveur')
     //
     // On charge ici le module que le navigateur utilise vraiment —

@@ -153,6 +153,32 @@ describe('erreurs', () => {
   })
 })
 
+describe('envoi de fichier', () => {
+  const corps = { marque: 'formdata' }   // tient lieu de FormData
+
+  test('postForm et putForm ne posent PAS de Content-Type', async () => {
+    // Le navigateur doit poser lui-meme `multipart/form-data; boundary=…`.
+    // L'ecrire a la main produit une requete sans delimiteur, que le serveur
+    // rejette sans rien expliquer.
+    for (const verbe of ['postForm', 'putForm']) {
+      const f = fakeFetch()
+      const client = createHttpClient({ baseUrl: 'http://x', fetchImpl: f })
+      await client[verbe]('/api/x', corps)
+      const envoye = f.appels[0].options
+      assert.equal(envoye.headers['Content-Type'], undefined, verbe)
+      assert.deepEqual(envoye.body, corps, verbe)
+    }
+  })
+
+  test('putForm envoie bien un PUT, a la bonne adresse', async () => {
+    const f = fakeFetch()
+    const client = createHttpClient({ baseUrl: 'http://x', fetchImpl: f })
+    await client.putForm('/api/occurrences/a/photos/b/content', corps)
+    assert.equal(f.appels[0].options.method, 'PUT')
+    assert.equal(f.appels[0].url, 'http://x/api/occurrences/a/photos/b/content')
+  })
+})
+
 describe('drapeau de bascule', () => {
   test('vide ou absent : rien ne bascule', () => {
     for (const valeur of ['', '   ', null, undefined]) {

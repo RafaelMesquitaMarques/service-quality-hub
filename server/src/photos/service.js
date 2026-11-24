@@ -109,6 +109,67 @@ async function attachPhoto({
 }
 
 /**
+ * Remplace le CONTENU d'une photo existante — l'annotation.
+ *
+ * La ligne garde son identifiant et sa ligne d'occurrence ; seul le fichier
+ * change. C'est ce qui manquait pour que l'annotation cesse d'écrire dans le
+ * seau public : l'imiter avec « créer puis supprimer » aurait fait deux
+ * écritures sans transaction, dont l'échec de la seconde laisse la photo en
+ * double.
+ *
+ * UN NOUVEAU CHEMIN, JAMAIS UNE RÉÉCRITURE EN PLACE. Écraser le fichier
+ * existant détruirait l'original avant de savoir si le nouveau s'écrit
+ * entièrement : une coupure laisserait la ligne pointant vers un fichier
+ * tronqué, c'est-à-dire une image cassée à la place de la photo d'origine.
+ * Avec un nouveau chemin, le pire cas est un fichier de plus.
+ *
+ * L'ANCIEN CHEMIN EST RENDU, PAS EFFACÉ. Même discipline que `deletePhoto` :
+ * c'est à l'appelant de l'effacer une fois la transaction validée.
+ *
+ * Effet de bord utile : l'adresse est recalculée. Pour une ligne déjà migrée
+ * elle ne change pas — elle se déduit de l'occurrence et de l'identifiant, qui
+ * ne bougent pas. Mais pour une ligne qui porte encore une URL absolue vers le
+ * seau, annoter la fait PASSER sur le partage, ce qui est exactement ce qu'on
+ * veut.
+ *
+ * @returns { photo, ancienChemin }
+ */
+async function replacePhotoContent({
+  repo, storage, occurrenceId, photoId, file, now = () => Date.now(),
+}) {
+  // Lève 404 si la photo n'existe pas, ou appartient à une autre occurrence.
+  const avant = await getPhoto({ repo, occurrenceId, photoId })
+  validerFichier(file)
+
+  const chemin = cheminPour({
+    occurrenceId, lineId: avant.line_id || null, filename: file.originalname, now,
+  })
+
+  await storage.write(chemin, file.buffer)
+
+  try {
+    const photo = await repo.update(photoId, {
+      path: chemin,
+      name: file.originalname || avant.name || null,
+      mime_type: file.mimetype,
+      size_bytes: file.size,
+      media_type: String(file.mimetype).startsWith('video/') ? 'video' : 'image',
+      url: urlPour(occurrenceId, photoId),
+    })
+    if (!photo) throw new NotFoundError('Photo introuvable')
+
+    // Rien à effacer si le nom tiré du nouveau fichier retombe sur le même
+    // chemin : effacer vaudrait alors suppression de ce qu'on vient d'écrire.
+    const ancienChemin = avant.path && avant.path !== chemin ? avant.path : null
+    return { photo, ancienChemin }
+  } catch (e) {
+    // La ligne n'a pas bougé : le fichier qu'on vient de déposer ne sert plus.
+    await storage.remove(chemin).catch(() => {})
+    throw e
+  }
+}
+
+/**
  * Supprime une photo : la ligne maintenant, le fichier après le commit.
  *
  * Le chemin est RENDU, pas effacé — c'est à l'appelant de le faire une fois la
@@ -128,5 +189,5 @@ async function deletePhoto({ repo, occurrenceId, photoId }) {
 }
 
 module.exports = {
-  listPhotos, getPhoto, attachPhoto, deletePhoto, urlPour,
+  listPhotos, getPhoto, attachPhoto, replacePhotoContent, deletePhoto, urlPour,
 }

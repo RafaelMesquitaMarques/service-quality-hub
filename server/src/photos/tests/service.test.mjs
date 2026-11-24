@@ -11,7 +11,7 @@ import assert from 'node:assert/strict'
 import service from '../service.js'
 import errors from '../../errors.js'
 
-const { listPhotos, getPhoto, attachPhoto, deletePhoto, urlPour } = service
+const { listPhotos, getPhoto, attachPhoto, replacePhotoContent, deletePhoto, urlPour } = service
 const { NotFoundError, ValidationError } = errors
 
 const user = { id: 'u-cpm', role: 'cpm' }
@@ -199,6 +199,122 @@ describe('lecture', () => {
     await assert.rejects(
       () => listPhotos({ repo, occurrenceId: 'occ-x' }),
       (e) => e instanceof NotFoundError)
+  })
+})
+
+describe('remplacement du contenu', () => {
+  const neuf = { originalname: 'porte_annotee.jpg', mimetype: 'image/jpeg', size: 2048, buffer: Buffer.from('yy') }
+
+  test('ecrit le fichier AVANT la ligne', async () => {
+    const repo = fakeRepo()
+    const storage = fakeStorage()
+    await replacePhotoContent({ repo, storage, occurrenceId: OCC, photoId: 'ph-1', file: neuf })
+    assert.deepEqual(storage.noms(), ['write'])
+    assert.ok(repo.noms().includes('update'))
+  })
+
+  test('un NOUVEAU chemin, jamais celui d origine', async () => {
+    // Ecraser en place detruirait l original avant de savoir si le nouveau
+    // fichier s ecrit entierement.
+    const repo = fakeRepo()
+    const storage = fakeStorage()
+    await replacePhotoContent({ repo, storage, occurrenceId: OCC, photoId: 'ph-1', file: neuf })
+    const ecrit = storage.trouver('write')[1]
+    assert.notEqual(ecrit, photo.path)
+    const patch = repo.trouver('update')[2]
+    assert.equal(patch.path, ecrit)
+  })
+
+  test('rend l ANCIEN chemin sans l effacer', async () => {
+    const repo = fakeRepo()
+    const storage = fakeStorage()
+    const r = await replacePhotoContent({ repo, storage, occurrenceId: OCC, photoId: 'ph-1', file: neuf })
+    assert.equal(r.ancienChemin, photo.path)
+    // C est a l appelant d effacer, apres le commit.
+    assert.deepEqual(storage.noms(), ['write'])
+  })
+
+  test('la ligne garde son identifiant et son rattachement', async () => {
+    const avecLigne = { ...photo, line_id: 'l-9' }
+    const repo = fakeRepo({ row: avecLigne })
+    const storage = fakeStorage()
+    const r = await replacePhotoContent({ repo, storage, occurrenceId: OCC, photoId: 'ph-1', file: neuf })
+    assert.equal(r.photo.id, 'ph-1')
+    assert.equal(r.photo.line_id, 'l-9')
+    // Le chemin porte la ligne, comme a l ajout.
+    assert.match(storage.trouver('write')[1], /l-9/)
+  })
+
+  test('le type et la taille suivent le NOUVEAU fichier', async () => {
+    const repo = fakeRepo()
+    await replacePhotoContent({
+      repo, storage: fakeStorage(), occurrenceId: OCC, photoId: 'ph-1',
+      file: { ...neuf, mimetype: 'image/png', size: 77 },
+    })
+    const patch = repo.trouver('update')[2]
+    assert.equal(patch.mime_type, 'image/png')
+    assert.equal(patch.size_bytes, 77)
+    assert.equal(patch.media_type, 'image')
+  })
+
+  test('l adresse est recalculee — une ligne encore sur le seau PASSE au partage', async () => {
+    const surLeSeau = { ...photo, url: 'https://projet.supabase.co/storage/v1/object/public/ticket-photos/x.jpg' }
+    const repo = fakeRepo({ row: surLeSeau })
+    await replacePhotoContent({
+      repo, storage: fakeStorage(), occurrenceId: OCC, photoId: 'ph-1', file: neuf,
+    })
+    assert.equal(repo.trouver('update')[2].url, urlPour(OCC, 'ph-1'))
+  })
+
+  test('photo d une AUTRE occurrence : 404, et rien n est ecrit', async () => {
+    const repo = fakeRepo({ row: { ...photo, ticket_id: 'occ-2' } })
+    const storage = fakeStorage()
+    await assert.rejects(
+      () => replacePhotoContent({ repo, storage, occurrenceId: OCC, photoId: 'ph-1', file: neuf }),
+      NotFoundError)
+    assert.deepEqual(storage.noms(), [])
+  })
+
+  test('photo inexistante : 404', async () => {
+    await assert.rejects(
+      () => replacePhotoContent({
+        repo: fakeRepo({ row: null }), storage: fakeStorage(),
+        occurrenceId: OCC, photoId: 'ph-1', file: neuf,
+      }),
+      NotFoundError)
+  })
+
+  test('fichier refuse : rien n est ecrit', async () => {
+    const storage = fakeStorage()
+    await assert.rejects(
+      () => replacePhotoContent({
+        repo: fakeRepo(), storage, occurrenceId: OCC, photoId: 'ph-1',
+        file: { ...neuf, mimetype: 'application/x-msdownload' },
+      }),
+      ValidationError)
+    assert.deepEqual(storage.noms(), [])
+  })
+
+  test('si la ligne echoue, le fichier neuf est EFFACE', async () => {
+    // Sinon il resterait un orphelin a chaque echec, et la ligne pointerait
+    // toujours vers l ancien — ce qui est le bon etat, mais pas une raison de
+    // laisser trainer.
+    const repo = fakeRepo({ updated: null })
+    const storage = fakeStorage()
+    await assert.rejects(
+      () => replacePhotoContent({ repo, storage, occurrenceId: OCC, photoId: 'ph-1', file: neuf }),
+      NotFoundError)
+    assert.deepEqual(storage.noms(), ['write', 'remove'])
+    assert.equal(storage.calls[1][1], storage.calls[0][1])
+  })
+
+  test('partage injoignable : la ligne n est pas touchee', async () => {
+    const repo = fakeRepo()
+    await assert.rejects(() => replacePhotoContent({
+      repo, storage: fakeStorage({ writeFails: true }),
+      occurrenceId: OCC, photoId: 'ph-1', file: neuf,
+    }))
+    assert.equal(repo.noms().includes('update'), false)
   })
 })
 
