@@ -191,6 +191,34 @@ function connexionMssql(url) {
  * `verify:schema-sqlserver` le revérifie, pour que l'ajout d'une colonne ne
  * la rende pas fausse en silence.
  */
+/**
+ * Les colonnes que PostgreSQL stocke en `jsonb` et SQL Server en
+ * `nvarchar(max)`.
+ *
+ * Le pilote pg rend un `jsonb` DEJA ANALYSE : l'appelant recoit un objet.
+ * SQL Server rend du texte, puisque c'est du texte. Sans cette normalisation,
+ * `config` arrive au navigateur sous forme de chaine JSON — le moteur de
+ * rapports attend un objet, et une recette de rapport devient illisible sans
+ * qu'aucune requete n'echoue.
+ *
+ * Reconnues PAR NOM, comme les colonnes DATE et pour la meme raison : aucune
+ * autre colonne de ce schema ne porte ce nom.
+ */
+const COLONNES_JSON = new Set(['config'])
+
+/**
+ * Une chaine qui n'est pas du JSON est RENDUE TELLE QUELLE, jamais remplacee
+ * par `null` : perdre silencieusement la configuration d'un rapport serait
+ * pire que de la rendre inutilisable visiblement.
+ */
+function analyserJson(texte) {
+  try {
+    return JSON.parse(texte)
+  } catch {
+    return texte
+  }
+}
+
 const COLONNES_DATE = new Set([
   'delivery_date', 'due', 'issue_reception_date', 'meeting_date', 'wish_delivery_date',
 ])
@@ -201,6 +229,7 @@ const COLONNES_DATE = new Set([
  */
 function normaliserMssql(valeur, cle = null) {
   if (typeof valeur === 'string') {
+    if (cle && COLONNES_JSON.has(cle)) return analyserJson(valeur)
     return FORME_UUID.test(valeur) ? valeur.toLowerCase() : valeur
   }
   if (valeur instanceof Date) {
@@ -258,5 +287,5 @@ async function closeKnex() {
 module.exports = {
   buildConfig, getKnex, closeKnex, configurerTypesPg, normaliserUuids,
   normaliserMssql, connexionMssql, whereInsensible,
-  COLONNES_DATE, DIALECTS, OID_DATE, FORME_UUID,
+  COLONNES_DATE, COLONNES_JSON, DIALECTS, OID_DATE, FORME_UUID, analyserJson,
 }

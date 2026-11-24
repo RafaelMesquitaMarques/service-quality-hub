@@ -1,6 +1,12 @@
 // Vérification du dépôt d'occurrence contre une VRAIE base.
 //
 //     DATABASE_URL="postgresql://..." npm run verify:repository
+//     DB_CLIENT=mssql DATABASE_URL="mssql://..." npm run verify:repository
+//
+// Les deux moteurs, car c est LE module qui parle SQL : ce qu il verifie —
+// `returning` sur zero ligne, `numeric` rendu en texte, une transaction
+// annulee qui defait vraiment — n a aucune raison de se comporter pareil
+// ailleurs.
 //
 // Pourquoi un script à part et pas un test de `npm run test:api` : les tests de
 // la couche API tournent sans base, par choix, et doivent le rester. Ce qu'ils
@@ -29,9 +35,11 @@ const { createLine, updateLine, deleteLine } = require('../src/occurrences/lines
 const { meetingRepository } = require('../src/meetings/repository')
 const meetingService = require('../src/meetings/service')
 const { ConflictError } = require('../src/errors')
-// Ce script construit son instance Knex lui-meme, donc getKnex() ne passe pas
-// par la : il faut poser le decodeur des colonnes DATE a la main.
-const { configurerTypesPg } = require('../src/db/knex')
+// Ce script construit son instance Knex lui-meme, mais a partir de
+// `buildConfig` : c est elle qui choisit le dialecte, decode les colonnes DATE
+// et normalise la casse des uuid rendus par SQL Server. Reecrire ces
+// frontieres ici en ferait une SECONDE definition, qui divergerait.
+const { buildConfig, configurerTypesPg } = require('../src/db/knex')
 const { registryRepository } = require('../src/registries/repository')
 const registries = require('../src/registries/registries')
 const { revenueRepository } = require('../src/revenue/repository')
@@ -70,7 +78,10 @@ function verifier(nom, ok, detail = '') {
 
 async function main() {
   configurerTypesPg()
-  const db = knexFactory({ client: 'pg', connection: connectionString(), pool: { min: 0, max: 3 } })
+  const mssql = (process.env.DB_CLIENT || 'pg') === 'mssql'
+  const db = knexFactory(buildConfig({
+    ...process.env, DATABASE_URL: connectionString(), DB_POOL_MAX: '3',
+  }))
   try {
     const cible = await db('tickets').orderBy('updated_at', 'desc')
       .first('id', 'occurrence_no', 'comment', 'updated_at')
@@ -652,21 +663,37 @@ async function main() {
             { name: SONDE, visibility: 'private', config: JSON.stringify([]) })
 
           // Et voici pourquoi le service refuse les tableaux LUI-MEME, au lieu
-          // de s en remettre a la contrainte : le pilote pg convertit un
-          // tableau JS en syntaxe de tableau PostgreSQL — « {} » — que jsonb
-          // relit comme un OBJET vide. La contrainte passe donc, et la
-          // configuration est silencieusement remplacee par {}.
+          // de s en remettre a la contrainte. LES DEUX MOTEURS ECHOUENT
+          // DIFFEREMMENT, et c est tout l interet de le verifier sur chacun :
+          //
+          //   - pg convertit un tableau JS en syntaxe de tableau PostgreSQL,
+          //     « {} », que jsonb relit comme un OBJET vide. La contrainte
+          //     passe donc, et la configuration est SILENCIEUSEMENT remplacee
+          //     par {} — le pire des deux.
+          //   - tedious refuse le parametre : « Validation failed for
+          //     parameter 'p0'. Invalid string. » Rien n est ecrit, mais le
+          //     message ne nomme ni la colonne ni la table.
+          //
+          // Dans les deux cas, se reposer sur la base serait une erreur : d un
+          // cote elle accepte en denaturant, de l autre elle n est jamais
+          // atteinte.
           try {
             await trx.transaction(async (sp) => {
               const lignes = await sp('saved_reports')
                 .insert({ name: SONDE + ' tableau', visibility: 'private', config: [], owner_id: moi })
                 .returning('config')
               const stocke = JSON.stringify(lignes[0].config)
-              verifier('un tableau JS devient {} en base, sans erreur — d ou le refus cote service',
+              verifier('pg : un tableau JS devient {} sans erreur — d ou le refus cote service',
                 stocke === '{}', stocke)
               throw new Error('__SP__')
             })
-          } catch (e) { if (e.message !== '__SP__') throw e }
+          } catch (e) {
+            if (e.message === '__SP__') { /* pg : la sonde a ete annulee */ }
+            else if (mssql && /Invalid string|Validation failed/i.test(e.message)) {
+              verifier('mssql : le pilote refuse un tableau JS, rien n est ecrit', true,
+                e.message.split(' - ').pop().slice(0, 48))
+            } else throw e
+          }
 
           const supprime = await reportService.deleteReport({ repo, id: report.id })
           verifier('le rapport se supprime', supprime.report.id === report.id)
@@ -831,8 +858,14 @@ async function main() {
       ['ticket_history', 'changed_by'], ['ticket_photos', 'uploaded_by'],
       ['meetings', 'created_by'],
     ]) {
-      for (const id of await db(table).whereNotNull(colonne).distinct(colonne).pluck(colonne)) {
-        referenceIds.add(id)
+      // `.distinct(col).pluck(col)` met la colonne DEUX FOIS dans le SELECT
+      // (« select distinct [created_by], [created_by] »). PostgreSQL garde la
+      // derniere et rend une chaine ; SQL Server rend les colonnes homonymes
+      // en TABLEAU, donc chaque identifiant arrivait comme ['x','x'] et plus
+      // aucun ne correspondait a un profil. Le compte etait absurde — « 26
+      // comptes, dont 27 references » — sans qu aucune requete n echoue.
+      for (const ligne of await db(table).whereNotNull(colonne).distinct(colonne)) {
+        referenceIds.add(ligne[colonne])
       }
     }
     const tousProfils = await db('user_profiles').pluck('id')

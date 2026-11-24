@@ -12,12 +12,14 @@ import assert from 'node:assert/strict'
 import service from '../service.js'
 import errors from '../../errors.js'
 import policy from '../../auth/policy.js'
+import repository from '../repository.js'
 
 const {
   listUsers, getUser, updateUser, deleteUser, projeter, valider,
 } = service
 const { NotFoundError, ValidationError } = errors
 const { ForbiddenError } = policy
+const { estViolationDeCleEtrangere } = repository
 
 const HORLOGE = () => '2026-11-22T12:00:00.000Z'
 
@@ -283,5 +285,38 @@ describe('lecture par identifiant', () => {
     const repo = fakeRepo({ row: profilAutre })
     const vu = await getUser({ repo, id: 'u-autre', user: cpm })
     assert.equal('email' in vu, false)
+  })
+})
+
+describe('violation de cle etrangere, selon le moteur', () => {
+  // `tryDeleteProfile` supprime si possible et DESACTIVE si le compte est
+  // reference. Tout repose sur la reconnaissance de cette erreur : mal
+  // reconnue, la suppression remonte une erreur SQL brute a l'ecran au lieu de
+  // desactiver. Les deux moteurs ne nomment pas la meme chose, et c'est
+  // exactement le genre d'ecart qu'un test de code attrape et qu'une lecture
+  // laisse passer.
+
+  test('PostgreSQL : le code 23503', () => {
+    assert.equal(estViolationDeCleEtrangere({ code: '23503' }), true)
+  })
+
+  test('SQL Server : le numero 547, alors que `code` dit EREQUEST', () => {
+    // Releve contre un vrai serveur : code = 'EREQUEST', number = 547.
+    // Regarder le seul `code` laissait donc la violation s'echapper.
+    assert.equal(estViolationDeCleEtrangere({ code: 'EREQUEST', number: 547 }), true)
+  })
+
+  test('une autre erreur du meme moteur n est PAS prise pour une violation', () => {
+    // 2627 est une violation de cle PRIMAIRE : un doublon, pas une reference.
+    // La confondre ferait desactiver un compte au lieu de dire ce qui cloche.
+    assert.equal(estViolationDeCleEtrangere({ code: 'EREQUEST', number: 2627 }), false)
+    assert.equal(estViolationDeCleEtrangere({ code: '23505' }), false)
+  })
+
+  test('ni une panne de reseau, ni rien du tout', () => {
+    assert.equal(estViolationDeCleEtrangere({ code: 'ECONNREFUSED' }), false)
+    assert.equal(estViolationDeCleEtrangere(null), false)
+    assert.equal(estViolationDeCleEtrangere(undefined), false)
+    assert.equal(estViolationDeCleEtrangere({}), false)
   })
 })

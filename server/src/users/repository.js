@@ -16,6 +16,19 @@ const COLONNES = [
   'perm_create_mobile', 'perm_meetings', 'can_create_occurrence',
 ]
 
+/**
+ * Une violation de clé étrangère, quel que soit le moteur.
+ *
+ * Pure et exportée pour être éprouvée sans base : c'est une correspondance de
+ * codes, et une correspondance de codes se teste par une table de cas, pas en
+ * provoquant la panne.
+ */
+function estViolationDeCleEtrangere(e) {
+  if (!e) return false
+  return e.code === '23503'        // PostgreSQL
+    || e.number === 547            // SQL Server
+}
+
 function userRepository(trx) {
   return {
     /**
@@ -85,8 +98,12 @@ function userRepository(trx) {
      * contrainte avorte la transaction en cours chez PostgreSQL, et sans lui
      * la désactivation de repli échouerait à son tour.
      *
-     * Le code `23503` est celui de PostgreSQL ; SQL Server lève `547`. C'est
-     * ici — et seulement ici — qu'il faudra regarder au changement de moteur.
+     * Les deux moteurs ne nomment pas la même chose. PostgreSQL met `23503`
+     * dans `code` ; SQL Server met `EREQUEST` dans `code` et `547` dans
+     * `number`. Regarder le seul `code` laissait donc la violation s'échapper
+     * sur le moteur cible : au lieu de désactiver le compte, la suppression
+     * remontait une erreur SQL brute à l'écran. Vérifié contre un vrai serveur
+     * (`npm run verify:repository` avec `DB_CLIENT=mssql`), pas déduit.
      *
      * @returns { outcome: 'deleted', row } | { outcome: 'referenced' } | null
      */
@@ -96,11 +113,11 @@ function userRepository(trx) {
           sp(TABLE).where({ id }).del().returning(['id', 'full_name']))
         return rows && rows.length ? { outcome: 'deleted', row: rows[0] } : null
       } catch (e) {
-        if (e.code === '23503') return { outcome: 'referenced' }
+        if (estViolationDeCleEtrangere(e)) return { outcome: 'referenced' }
         throw e
       }
     },
   }
 }
 
-module.exports = { userRepository, TABLE, COLONNES }
+module.exports = { userRepository, estViolationDeCleEtrangere, TABLE, COLONNES }

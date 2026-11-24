@@ -13,6 +13,24 @@ const COLONNES = [
   'owner_id', 'created_at', 'updated_at',
 ]
 
+/**
+ * `config` est un OBJET cote appelant, toujours. Mais PostgreSQL le stocke en
+ * `jsonb` — le pilote pg serialise l objet tout seul — tandis que SQL Server
+ * le stocke en `nvarchar(max)`, et tedious REFUSE un objet : « Validation
+ * failed for parameter 'p0'. Invalid string. », un message qui ne nomme ni la
+ * colonne ni la table.
+ *
+ * La lecture est normalisee a l autre bout, dans `normaliserMssql`
+ * (`COLONNES_JSON`). Il n y a pas de crochet symetrique a l ecriture dans
+ * knex, d ou cette conversion ici — au seul endroit qui ecrit cette colonne.
+ */
+function pourEcriture(trx, donnees) {
+  const dialecte = trx && trx.client && trx.client.config && trx.client.config.client
+  if (dialecte !== 'mssql') return donnees
+  if (!donnees || typeof donnees.config !== 'object' || donnees.config === null) return donnees
+  return { ...donnees, config: JSON.stringify(donnees.config) }
+}
+
 function reportRepository(trx) {
   return {
     /**
@@ -46,13 +64,14 @@ function reportRepository(trx) {
     },
 
     async insert(row) {
-      const rows = await trx(TABLE).insert(row).returning(COLONNES)
+      const rows = await trx(TABLE).insert(pourEcriture(trx, row)).returning(COLONNES)
       return rows && rows.length ? rows[0] : null
     },
 
     /** null si l'écriture n'a touché aucune ligne — le service en fait un 404. */
     async update(id, patch) {
-      const rows = await trx(TABLE).where({ id }).update(patch).returning(COLONNES)
+      const rows = await trx(TABLE).where({ id })
+        .update(pourEcriture(trx, patch)).returning(COLONNES)
       return rows && rows.length ? rows[0] : null
     },
 
