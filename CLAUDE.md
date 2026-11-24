@@ -530,11 +530,24 @@ adding a photo without anyone asking for it. They must be named:
 `VITE_API_AREAS=all,photos`. `ZONES_EXPLICITES` in `http.js` is the list, and
 three checks pin it down.
 
-Outside the adapters the screens now hold only **two** Supabase calls that are
-out of scope by design — the Supabase branch of occurrence deletion, and the
-avatars — plus two `supabase.auth.getSession()` (Supabase stays the
-authentication authority).
-**Everything else goes through the API layer when the flag is up.**
+**The screens hold no direct Supabase call any more.** What remains is
+`store/authStore.js` (the profile read at sign-in, and the language update) and
+`ChangePasswordModal.jsx` (the `must_change_password` flag it clears right
+after `supabase.auth.updateUser`) — all three belong to **authentication**,
+which has not moved. Splitting a password change across two backends to switch
+one field would buy nothing.
+
+The many `supabase.from(...)` calls still in `api.js` are not leftovers either:
+they are the **Supabase branch** of the dual-path adapters, chosen by the flag,
+and they stay until the flag is permanent.
+
+**Everything else goes through the API layer when the flag is up.** Two were
+found by watching the browser's traffic on the DEV, long after the switch was
+called complete, because both paths return the same shape and nothing failed:
+`useTaxonomy` read `categories`/`departments` straight from the tables, and the
+detail screen's **header** photos query had been missed while the per-line one
+was switched. Counting calls in the source is not the same as watching which
+host answers.
 An area is a set of tables, not a screen: Référentiels covers two areas, and
 Réunions is half on `meetings` and half still on Supabase (its occurrences and
 lines belong to the area that has not switched yet). Never key the switch off `VITE_API_URL` alone — it is

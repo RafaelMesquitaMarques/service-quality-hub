@@ -935,8 +935,9 @@ export default function TicketDetail() {
   const { data: globalPhotos, refetch: refetchGlobalPhotos } = useQuery({
     queryKey: ['ticket-photos-global', id],
     queryFn: async () => {
-      const { data } = await supabase.from('ticket_photos').select('*').eq('ticket_id', id).is('line_id', null).order('created_at')
-      return data || []
+      // Les photos de l'EN-TETE (sans ligne). `null` demande exactement
+      // celles-la, la ou `undefined` rendrait toutes les photos.
+      return photosApi.list(id, { lineId: null })
     },
     enabled: !!id,
   })
