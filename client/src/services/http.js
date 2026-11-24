@@ -165,6 +165,23 @@ export function parseAreas(valeur) {
   return new Set(brut.split(',').map(s => s.trim().toLowerCase()).filter(Boolean))
 }
 
+/**
+ * Les zones que `all` ne couvre PAS.
+ *
+ * Toutes les autres ne demandent que la couche API : si elle repond, elles
+ * marchent. Les PHOTOS, non — elles demandent que les fichiers soient
+ * reellement sur le partage interne et que la VM le voie. Tant que ce n'est
+ * pas fait, les lever ferait echouer chaque televersement, alors que l'ancien
+ * chemin fonctionne.
+ *
+ * Les inclure dans `all` voudrait donc dire qu'un deploiement de routine,
+ * fait pour tout autre chose, casse l'ajout de photos sans que personne l'ait
+ * demande. D'ou le fait qu'il faille les NOMMER : `VITE_API_AREAS=all,photos`.
+ */
+export const ZONES_EXPLICITES = new Set(['photos'])
+
 export function areaUsesApi(areas, nom) {
-  return areas.has('all') || areas.has(String(nom || '').toLowerCase())
+  const zone = String(nom || '').toLowerCase()
+  if (areas.has(zone)) return true
+  return areas.has('all') && !ZONES_EXPLICITES.has(zone)
 }

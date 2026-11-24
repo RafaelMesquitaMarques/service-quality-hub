@@ -7,7 +7,7 @@
 import { test, describe } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  buildUrl, createHttpClient, ApiError, parseAreas, areaUsesApi,
+  buildUrl, createHttpClient, ApiError, parseAreas, areaUsesApi, ZONES_EXPLICITES,
 } from '../http.js'
 
 /** Double de fetch : retient l'appel, rend ce qu'on lui dit. */
@@ -173,8 +173,25 @@ describe('drapeau de bascule', () => {
     assert.equal(areaUsesApi(parseAreas('registries'), 'REGISTRIES'), true)
   })
 
-  test('« all » bascule tout', () => {
+  test('« all » bascule tout, SAUF les zones explicites', () => {
     const a = parseAreas('all')
     assert.equal(areaUsesApi(a, 'nimporte-quoi'), true)
+    assert.equal(areaUsesApi(a, 'occurrences'), true)
+    // Les photos demandent les fichiers sur le partage : un deploiement de
+    // routine ne doit pas les allumer sans qu'on l'ait demande.
+    assert.equal(areaUsesApi(a, 'photos'), false)
+  })
+
+  test('une zone explicite se leve en la NOMMANT', () => {
+    assert.equal(areaUsesApi(parseAreas('all,photos'), 'photos'), true)
+    assert.equal(areaUsesApi(parseAreas('photos'), 'photos'), true)
+    assert.equal(areaUsesApi(parseAreas('PHOTOS'), 'photos'), true)
+    // et nommer les photos seules ne leve rien d'autre
+    assert.equal(areaUsesApi(parseAreas('photos'), 'occurrences'), false)
+  })
+
+  test('la liste des zones explicites est declaree, pas devinee', () => {
+    assert.ok(ZONES_EXPLICITES instanceof Set)
+    assert.ok(ZONES_EXPLICITES.has('photos'))
   })
 })

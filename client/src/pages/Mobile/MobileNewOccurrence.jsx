@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { supabase } from '../../services/supabase'
 import { ticketApi, getFiscalYear, getFiscalMonth } from '../../services/api'
+import { photosApi } from '../../services/photosApi'
 // Les listes deroulantes lisent les referentiels par l'adaptateur : meme
 // table que l'onglet Usines / Marques, meme filtre `active = true`.
 import { registriesApi } from '../../services/registriesApi'
@@ -343,15 +344,13 @@ export default function MobileNewOccurrence() {
             } else if (photo.file) {
               blob = photo.file
             } else continue
-            const ext  = (photo.name||'photo.jpg').split('.').pop().replace(/[^a-z0-9]/gi,'') || 'jpg'
-            const path = `tickets/${occ.id}/${Date.now()}_${li}_${Math.random().toString(36).slice(2,5)}.${ext}`
-            const { error: upErr } = await supabase.storage.from('ticket-photos').upload(path, blob, { contentType: blob.type })
-            if (upErr) { console.warn('Photo upload failed:', upErr.message); failedPhotos++; continue }
-            const { data: urlData } = supabase.storage.from('ticket-photos').getPublicUrl(path)
-            await supabase.from('ticket_photos').insert({
-              ticket_id: occ.id, url: urlData.publicUrl,
-              name: photo.name||'photo.jpg', path, line_id: lineId, media_type: photo.mediaType || 'image',
-            })
+            // Un `File` plutot qu'un `Blob` : c'est le nom d'origine qui
+            // nomme la ligne, et dont le serveur garde l'extension. Le chemin,
+            // lui, n'est plus calcule ici — c'est le serveur qui le pose.
+            const fichier = blob instanceof File
+              ? blob
+              : new File([blob], photo.name || 'photo.jpg', { type: blob.type || 'image/jpeg' })
+            await photosApi.upload(occ.id, fichier, { lineId })
           } catch (photoErr) {
             console.warn('Photo error:', photoErr)
             failedPhotos++

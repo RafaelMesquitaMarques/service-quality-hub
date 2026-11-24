@@ -3,6 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { ticketApi } from '../../services/api'
+import { photosApi } from '../../services/photosApi'
 // Les listes deroulantes lisent les referentiels par l'adaptateur : meme
 // table que l'onglet Usines / Marques, meme filtre `active = true`.
 import { registriesApi } from '../../services/registriesApi'
@@ -428,36 +429,23 @@ function LineCard({ line, occurrenceId, onUpdate, onDelete, plants, status, t, c
 
   const { data: photos, refetch: refetchPhotos } = useQuery({
     queryKey: ['line-photos', line.id],
-    queryFn: async () => {
-      const { data } = await supabase.from('ticket_photos').select('*').eq('line_id', line.id).order('created_at')
-      return data || []
-    },
+    queryFn: () => photosApi.list(occurrenceId, { lineId: line.id }),
     enabled: !!line.id,
   })
 
   const uploadMut = useMutation({
     mutationFn: async (rawFile) => {
-      const file  = await normalizeMediaFile(rawFile)
-      const video = isVideoFile(file)
-      const ext   = (file.name || 'photo.jpg').split('.').pop().replace(/[^a-z0-9]/gi, '') || 'jpg'
-      const path  = `tickets/${occurrenceId}/${Date.now()}_line${line.id}.${ext}`
-      const { error: upErr } = await supabase.storage.from('ticket-photos').upload(path, file, { contentType: file.type || undefined })
-      if (upErr) throw upErr
-      const { data: urlData } = supabase.storage.from('ticket-photos').getPublicUrl(path)
-      const { error: dbErr } = await supabase.from('ticket_photos').insert({
-        ticket_id: occurrenceId, url: urlData.publicUrl, name: file.name, path, line_id: line.id, media_type: video ? 'video' : 'image'
-      })
-      if (dbErr) throw dbErr
+      // `normalizeMediaFile` reste ici : il convertit le HEIC, ce qui touche
+      // au DOM et n'a donc rien a faire dans un adaptateur.
+      const file = await normalizeMediaFile(rawFile)
+      await photosApi.upload(occurrenceId, file, { lineId: line.id })
     },
     onSuccess: () => { refetchPhotos(); toast.success(t('common.save')) },
     onError: (e) => { console.error('Upload error:', e); toast.error(e?.message || t('common.error')) },
   })
 
   const deletePhotoMut = useMutation({
-    mutationFn: async ({ photoId, path }) => {
-      if (path) await supabase.storage.from('ticket-photos').remove([path])
-      await supabase.from('ticket_photos').delete().eq('id', photoId)
-    },
+    mutationFn: ({ photoId, path }) => photosApi.remove(occurrenceId, photoId, { path }),
     onSuccess: () => refetchPhotos(),
   })
 
@@ -472,6 +460,16 @@ function LineCard({ line, occurrenceId, onUpdate, onDelete, plants, status, t, c
       while (n--) u8arr[n] = bstr.charCodeAt(n)
       const blob = new Blob([u8arr], { type: mime })
 
+      // NOTE : ce chemin reste sur Supabase, volontairement.
+      //
+      // Annoter REMPLACE le fichier en place (`upsert: true`) et garde la
+      // meme ligne. L'API ne sait faire que creer et supprimer : l'imiter
+      // demanderait de televerser une nouvelle photo puis d'effacer
+      // l'ancienne — deux ecritures sans transaction, dont l'echec de la
+      // seconde laisserait la photo en double. Il manque une route qui
+      // remplace le CONTENU d'une photo existante ; tant qu'elle n'existe pas,
+      // mieux vaut un chemin honnete qu'une imitation fragile.
+      //
       // Usar sempre o mesmo path base (remove _annotated se já existir)
       const basePath = path.replace(/_annotated(\.jpg)?$/, '').replace(/\.[^.]+$/, '')
       const newPath  = basePath + '_annotated.jpg'

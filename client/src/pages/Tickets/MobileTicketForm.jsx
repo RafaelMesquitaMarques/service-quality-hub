@@ -3,6 +3,7 @@ import { useState, useRef, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { supabase } from '../../services/supabase'
 import { ticketApi, getFiscalYear, getFiscalMonth } from '../../services/api'
+import { photosApi } from '../../services/photosApi'
 // Les listes deroulantes lisent les referentiels par l'adaptateur : meme
 // table que l'onglet Usines / Marques, meme filtre `active = true`.
 import { registriesApi } from '../../services/registriesApi'
@@ -96,37 +97,11 @@ export default function MobileTicketForm({ onSubmitted, onClose, asModal }) {
       // 3. Upload photos
       for (const photo of photos) {
         try {
-          // Determinar extensão — câmera iOS pode gerar 'image.jpg' ou sem extensão
-          let ext = 'jpg'
-          if (photo.file.type === 'image/png') ext = 'png'
-          else if (photo.file.type === 'image/heic') ext = 'jpg' // converter HEIC para jpg
-          else if (photo.file.type === 'image/jpeg') ext = 'jpg'
-          else {
-            const nameParts = photo.name.split('.')
-            if (nameParts.length > 1) ext = nameParts.pop().replace(/[^a-z0-9]/gi, '') || 'jpg'
-          }
-
-          const path = `tickets/${occ.id}/${Date.now()}_${Math.random().toString(36).slice(2,5)}.${ext}`
-
-          // Upload com contentType explícito
-          const { error: upErr } = await supabase.storage
-            .from('ticket-photos')
-            .upload(path, photo.file, {
-              contentType: photo.file.type || 'image/jpeg',
-              upsert: false,
-            })
-          if (upErr) {
-            console.warn('Photo upload failed:', upErr.message)
-            continue // não bloqueia o submit
-          }
-          const { data: urlData } = supabase.storage.from('ticket-photos').getPublicUrl(path)
-          await supabase.from('ticket_photos').insert({
-            ticket_id: occ.id,
-            url: urlData.publicUrl,
-            name: photo.name || `photo.${ext}`,
-            path,
-            line_id: line.id,
-          })
+          // Le choix de l'extension, le chemin et le type sont desormais poses
+          // par le serveur a partir du fichier lui-meme. Ce que la camera d'iOS
+          // nomme « image.jpg » ou ne nomme pas du tout n'a plus a etre devine
+          // ici.
+          await photosApi.upload(occ.id, photo.file, { lineId: line.id })
         } catch (e) {
           console.warn('Photo error (non-fatal):', e)
           // Não bloqueia — occurrence criada mesmo sem foto
