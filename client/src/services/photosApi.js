@@ -95,9 +95,15 @@ export const photosApi = {
       line_id: lineId,
       media_type: isVideoFile(file) ? 'video' : 'image',
     }
-    const { data, error } = await supabase.from(TABLE).insert(ligne).select().single()
+    // PAS de `.select().single()` ici, et c'est deliberé. L'ancien code ne
+    // relisait pas la ligne, aucun des appelants ne lit la valeur de retour, et
+    // sous RLS une relecture apres ecriture demande une politique de SELECT qui
+    // reconnaisse la ligne neuve. Si elle manquait, le televersement
+    // PARAITRAIT echouer alors que la ligne est bien ecrite — la panne la plus
+    // trompeuse de ce projet, et une dependance que ce chemin n'avait pas.
+    const { error } = await supabase.from(TABLE).insert(ligne)
     if (error) throw error
-    return data
+    return null
   },
 
   /**
@@ -134,11 +140,18 @@ export const photosApi = {
     if (errFichier) throw errFichier
 
     const { data: url } = supabase.storage.from(SEAU).getPublicUrl(nouveau)
+    // Meme raison que pour l'ajout : pas de relecture, donc pas de dependance
+    // a une politique de SELECT. Mais un UPDATE refuse par RLS ne leve RIEN —
+    // il touche zero ligne — d'ou le controle des lignes affectees, qui est la
+    // seule facon de distinguer « modifie » de « silencieusement refuse ».
     const { data, error } = await supabase.from(TABLE)
       .update({ url: url.publicUrl, path: nouveau })
-      .eq('id', photoId).select().single()
+      .eq('id', photoId).select('id')
     if (error) throw error
-    return data
+    if (!data || data.length === 0) {
+      const e = new Error('nothing_saved'); e.code = 'NOTHING_SAVED'; throw e
+    }
+    return null
   },
 
   /**
