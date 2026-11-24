@@ -50,6 +50,8 @@ npm run schema:sqlserver -- --apply   # MSSQL_HOST / USER / PASSWORD / DATABASE
 # transaction.
 npm run views:sqlserver -- --apply    # the two views, then column-by-column compare
 npm run load:sqlserver -- --truncate  # the data, in FK order, 45 rows per batch
+npm run load:sqlserver -- --export <dir>  # the source written to files
+npm run load:sqlserver -- --from <dir> --truncate   # loaded from those files
 npm run verify:schema-sqlserver
 
 # Verifies the one module that cannot be covered without a database: the
@@ -68,8 +70,16 @@ docker compose up --build -d
 
 # Same stack PLUS the Express API layer, which nginx proxies at /api. Behind a
 # compose profile, so the line above is unchanged and still needs no .env at
-# all. This one REQUIRES DATABASE_URL, JWT_SECRET and SUPABASE_SERVICE_KEY.
+# all. This one REQUIRES DATABASE_URL (plus DB_CLIENT=mssql for SQL Server).
+# NOT JWT_SECRET: tokens are verified against the project's PUBLIC keys.
 docker compose --profile api up --build -d
+
+# The photo share is mounted BY THE CONTAINER, in CIFS, through
+# docker-compose.override.yml — which Compose merges automatically when it is
+# present, so no deployment command changes. Template:
+# docker-compose.override.yml.example. The real file stays on the VM, like the
+# .env: this repository is public, and neither the file server's name, nor the
+# share path, nor the service account belong in it.
 ```
 
 No linting is configured; `test:reports`, `test:dashboard`, `test:media`, `test:http` and `test:api` are the automated test suites (Node ≥ 22, no dependency).
@@ -280,6 +290,15 @@ logic with no database dependency (`npm run test:api`):
   original filename survives. HEIC conversion and video normalisation stay
   client-side (`normalizeMediaFile`).
 
+  `PUT /api/occurrences/:id/photos/:photoId/content` **replaces** a photo's
+  file while the row keeps its id and its line — that is the annotation. It
+  writes a **new path**, never over the existing file: overwriting would
+  destroy the original before knowing the new one writes in full, and an
+  interrupted write would leave the row pointing at a truncated file. The old
+  path is *returned*, and the route erases it after the commit. Side effect
+  worth knowing: the url is recomputed, so annotating a row that still carries
+  an absolute bucket url **moves it onto the share**.
+
 ### The front switch (started 2026-11-22)
 
 - `client/src/services/http.js` — **pure** HTTP plumbing: url building,
@@ -291,8 +310,26 @@ logic with no database dependency (`npm run test:api`):
   "Failed to fetch".
 - `client/src/services/apiClient.js` — the wiring (base url, token, flag).
   The token comes from the **Supabase** session, which stays the authentication
-  authority: `requireAuth` verifies that same token with `JWT_SECRET`. That
-  is what lets screens switch one at a time without touching sign-in.
+  authority. That is what lets screens switch one at a time without touching
+  sign-in.
+
+  **How `requireAuth` verifies it changed on 2026-11-24, and nothing short of
+  opening a screen would have shown it.** Supabase signs with **ES256** now:
+  the token carries a `kid`, the private key stays with them, the public one is
+  published. `jwt.verify(token, JWT_SECRET)` — a shared-secret HS256 check —
+  cannot read that signature, so the API answered **401 to every real
+  request**. All 552 checks were green: `verify:routes` signed its own tokens
+  in HS256 with that same secret, so it proved the API accepts what it makes
+  itself, never what Supabase makes. The suite now serves its **own JWKS**,
+  with a keypair generated for the run, and follows exactly the production
+  path; two checks assert the API really went and read it, once.
+
+  HS256 was **removed, not kept alongside**: `server/.env` is tracked in a
+  PUBLIC repository, so as long as a shared secret verified a token, anyone
+  reading the repo could mint an admin one. The algorithm list comes from the
+  **key**, never from the token's header — that header is what the caller
+  controls, and algorithm confusion is precisely presenting an HS256 token to
+  a verifier expecting a public key. A test proves it is refused.
 - `client/src/services/registriesApi.js`, `revenueApi.js`, `meetingsApi.js` —
   one adapter per area; both paths return the same shape, so the screen never
   knows which one it used. **The adapters cannot be unit-tested**: they import
@@ -352,9 +389,11 @@ logic with no database dependency (`npm run test:api`):
   before `/:id`** (the `/meetings/links` trap, twice more):
   `GET /api/occurrences/lines` (lines of *several* occurrences, columns chosen
   by the caller and validated against the table's own) and
-  `GET /api/occurrences/:id/history`. **Photos do not switch with it** — the
-  server slice exists, but the front needs the 1 590 files copied to the share
-  and the 1 546 absolute urls rewritten first.
+  `GET /api/occurrences/:id/history`. **Photos are their own zone** (2026-11-24): the four
+  screens that used to write straight into the PUBLIC bucket now go through
+  `photosApi`, the 1 562 files are on the share, and only the url rewrite is
+  left — it must run **from the VM** and **only against SQL Server**, never
+  against Supabase, which production still reads.
 - **Tableau de bord** and **jeu de données** (2026-11-22) stay **inside
   `api.js`** instead of getting their own adapter: they build on `ticketApi`
   and `fetchOccurrenceLines`, which live there, so moving them out would only
@@ -422,6 +461,38 @@ SQL Server caps at 2100 parameters per statement, and turns `jsonb` back into
 text. 20 354 rows, then compared row by row — including the fiscal columns
 SQL Server **recomputes** against the ones PostgreSQL **stored**.
 
+`--export <dir>` and `--from <dir>` split reading from writing, and that is
+what makes a load possible **from the VM**: it reaches SQL Server but has **no
+outbound route** to the hosted PostgreSQL — a load started there dies on
+`timeout acquiring a connection` with `Client_PG` in the trace. So the export
+runs from a workstation that can read the source, an archive is copied, and
+the VM loads with no outbound connection and no source credential. The two
+sources have the **same shape**, so the file path is not a second loader to
+keep in step. The manifest carries each table's row count, so a file truncated
+in transit is caught **before** anything is written.
+
+**Timestamps were wrong, and had been from the first load.** The `pg` driver
+returns a `timestamptz` as a `Date`, which only carries milliseconds — the
+microseconds PostgreSQL stores were lost before anything of ours touched them.
+Then tedious rounds a `Date` to **1/300 of a second**, the legacy `datetime`
+inheritance, so `.026958` became `.0266667`. Timestamp columns are therefore
+read **as text** (like DATE columns in `knex.js`, for the same reason) and
+normalised to ISO before insertion: PostgreSQL renders
+`2026-05-31 15:13:21.026958+00`, which SQL Server refuses — it wants a `T` and
+an offset carrying its minutes. The error, « Conversion failed when converting
+date and/or time from character string », names neither the value nor the
+column. Proven by loading two databases side by side, one from the source and
+one from the files, then comparing with `EXCEPT` **both ways** on every column
+of all 15 tables: zero difference.
+
+`npm run photos:download -- --dest <dir>` does the same for the bucket's files, and
+writes **straight to the destination**: C: had 9.6 GB free where the share has
+3.7 TB. The list comes from the DATABASE, not the bucket — what matters is
+what the rows *claim*, and a row whose file is missing is something to know
+before rewriting its url. Each file is written under a temporary name and
+renamed, so an interruption cannot leave a half-written file that the resume
+would skip as "already there".
+
 **The API layer runs on SQL Server** (2026-11-22): the same `verify:routes`
 suite passes **97 checks on both engines**, only `DB_CLIENT` and
 `DATABASE_URL` change. Three things had to be fixed first, none of which
@@ -447,11 +518,22 @@ nothing answers 404, never 200.
 **Client** (`client/.env.local`): `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_API_URL`, `VITE_API_AREAS`
 
 `VITE_API_AREAS` is the **front switch**: a comma-separated list of areas that
-go through the API layer, empty by default so nothing changes. Seven exist —
-`registries`, `revenue`, `meetings`, `dashboard`, `dataset`,
-`occurrences`, `users` — plus `all`. Outside the adapters the screens hold
-only 19 photo/storage calls (waiting on the file copy) and two
-`supabase.auth.getSession()` (Supabase stays the authentication authority).
+go through the API layer, empty by default so nothing changes. Eight exist —
+`registries`, `revenue`, `meetings`, `dashboard`, `dataset`, `occurrences`,
+`users`, `photos` — plus `all`.
+
+**`all` does NOT cover `photos`**, and that is deliberate. Every other area
+needs only the API layer: if it answers, they work. Photos also need the files
+to be really on the share and the VM to see it — so including them in `all`
+would mean a routine deployment, made for something else entirely, breaks
+adding a photo without anyone asking for it. They must be named:
+`VITE_API_AREAS=all,photos`. `ZONES_EXPLICITES` in `http.js` is the list, and
+three checks pin it down.
+
+Outside the adapters the screens now hold only **two** Supabase calls that are
+out of scope by design — the Supabase branch of occurrence deletion, and the
+avatars — plus two `supabase.auth.getSession()` (Supabase stays the
+authentication authority).
 **Everything else goes through the API layer when the flag is up.**
 An area is a set of tables, not a screen: Référentiels covers two areas, and
 Réunions is half on `meetings` and half still on Supabase (its occurrences and
@@ -459,7 +541,18 @@ lines belong to the area that has not switched yet). Never key the switch off `V
 already set in production, to a Railway deployment that fails on every commit.
 See `docs/migration-azure/05-bascule-du-front.md`.
 
-**Server** (`server/.env`): `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `JWT_SECRET`, `CORS_ORIGIN`, `PORT`, `DATABASE_URL`, `PHOTO_STORAGE_ROOT`
+**Server** (`server/.env`): `DATABASE_URL`, `DB_CLIENT`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `CORS_ORIGIN`, `PORT`, `PHOTO_STORAGE_ROOT`
+
+**NOT `JWT_SECRET` any more.** Supabase signs its session tokens with a
+**private** key (ES256) and publishes the matching public one, so a shared
+secret verifies nothing — see `server/src/auth/jwks.js`. `SUPABASE_URL` is
+what yields the address of those public keys, which is why it now carries the
+whole verification; `AUTH_JWKS_URL` and `AUTH_JWT_ISSUER` override it, and
+exist so a test can serve its own keys and exercise the very same code path.
+
+The startup guard in `app.js` therefore requires `DATABASE_URL` **and** one of
+`SUPABASE_URL` / `AUTH_JWKS_URL`, naming all that are missing at once. Nine
+checks cover it, including one that forbids demanding `JWT_SECRET` again.
 
 `PHOTO_STORAGE_ROOT` is the per-environment subfolder of the internal file
 share where photos live (`…\checkmate\dev`, `\qa` or `\prod`). The path
@@ -471,9 +564,17 @@ ones. **Dry run unless `--apply`, and the closing report is the part to read.**
 The ordering is the point: a file is copied *before* its row is rewritten, and
 a row whose file could not be placed is **not** rewritten — it keeps the
 Supabase url, which still works. That makes the script resumable and
-idempotent. It also fills `mime_type`, which is NULL on all 1 563 rows: the
+idempotent. It also fills `mime_type`, which is NULL on all 1 569 rows: the
 public bucket used to guess the type, the authenticated route cannot, and
-without it the 25 videos would not play. `migration_2026-11-22_mime_type_width.sql` widened that column from 50 to 255
+without it the videos would not play.
+
+**And the screens need it too.** The detail screen sorted a photo into image,
+video or attachment by the URL's **extension** — which an API url does not
+have. Every photo would have rendered as a generic attachment, with no error
+anywhere; the migration would have introduced the defect itself. `isImageMedia`
+/ `isVideoMedia` (`utils/media.js`, `npm run test:media`) read `media_type`
+first, then `mime_type`, and fall back to the extension only for rows that
+still carry a bucket url — both forms have to coexist during the switch. `migration_2026-11-22_mime_type_width.sql` widened that column from 50 to 255
 (the Office types need up to 73) and was **applied on 2026-11-22**, on
 production and on the local SQL Server container; the script refuses to
 truncate rather than write a wrong type. See `docs/migration-azure/07-photos.md`.
@@ -489,11 +590,29 @@ truncate rather than write a wrong type. See `docs/migration-azure/07-photos.md`
   carrying the API layer, which nginx proxies at `/api`. It publishes **no**
   port — only nginx is reachable, so the app still uses one of the five ports
   IT allocated. It sits behind the compose **profile `api`**, off by default,
-  so the pipeline's `docker compose -p ai_checkmate up --build -d` is
-  unchanged and keeps working with no `.env`; turning it on needs
-  `--profile api` plus `DATABASE_URL`, `JWT_SECRET` and
-  `SUPABASE_SERVICE_KEY`, and `PHOTO_STORAGE_PATH` for the photo share
-  (the container always sees it at `/data/photos`).
+  so the pipeline's `docker compose -p ai_checkmate up --build -d` keeps
+  working with no `.env`. The pipeline passes `--profile api` since
+  2026-11-23, and the DEV runs the API layer against SQL Server since
+  2026-11-24.
+
+  Turning it on needs `DATABASE_URL` and `DB_CLIENT=mssql`. **Not
+  `JWT_SECRET`** — tokens are verified against the project's public keys, so
+  `SUPABASE_URL` (whose compose default is already the public project url)
+  carries that. `SUPABASE_SERVICE_KEY` is no longer needed to BOOT either:
+  `db/client.js` builds its Supabase client on first use, and only the old
+  routes — which the browser no longer calls — ever reach it.
+
+  **A trap paid for twice.** `WEB_PORT=8080` shipped UNCOMMENTED in
+  `.env.example`, the one uncommented line in a file where everything else is
+  commented: anyone building their `.env` from the template inherited it,
+  nginx published outside the five allocated ports, and the application became
+  unreachable while every container reported healthy and the deployment
+  reported success. And a Windows UNC path in `PHOTO_STORAGE_PATH` makes the
+  WHOLE compose project invalid (`refers to undefined volume` — a source
+  starting with neither `/` nor `./` is read as a NAMED volume), so nothing
+  starts, nginx included — and the port gate does not see it, since it renders
+  the file without the `api` profile, where everything is valid. The VMs are
+  **Linux**: reproduce their configuration, not a workstation's.
 
   **The nginx upstream goes through a variable on purpose** — `set
   $api_upstream` + `proxy_pass $api_upstream$request_uri`. A hard-coded name
