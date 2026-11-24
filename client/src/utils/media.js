@@ -23,6 +23,36 @@ export function isVideoUrl(url = '') {
   return VIDEO_RE.test((url || '').split('?')[0])
 }
 
+const IMAGE_RE = /\.(jpg|jpeg|png|gif|webp)$/i
+
+/**
+ * Image ou video ? La question se pose sur une LIGNE de `ticket_photos`, pas
+ * sur un fichier.
+ *
+ * L'ordre des criteres est le sujet. Le tri se faisait sur l'EXTENSION DE
+ * L'URL, ce qui marchait tant que l'URL pointait vers le seau public et
+ * finissait par « .jpg ». Une fois les photos servies par l'API, l'adresse
+ * devient `/api/occurrences/:id/photos/:photoId/content` — aucune extension,
+ * donc plus aucune image reconnue : tout basculerait en piece jointe, sans
+ * erreur nulle part.
+ *
+ * `mime_type` est la bonne reponse, et c'est ce que la migration des photos
+ * remplit. Mais il est NULL sur les lignes d'avant, d'ou le repli sur
+ * l'extension : les deux formes doivent coexister pendant la bascule.
+ */
+export function isVideoMedia(photo) {
+  if (!photo) return false
+  if (photo.media_type === 'video') return true          // pose a l'enregistrement
+  if (photo.mime_type) return /^video\//i.test(photo.mime_type)
+  return isVideoUrl(photo.url || '')                      // lignes d'avant
+}
+
+export function isImageMedia(photo) {
+  if (!photo || isVideoMedia(photo)) return false
+  if (photo.mime_type) return /^image\//i.test(photo.mime_type)
+  return IMAGE_RE.test((photo.url || '').split('?')[0])
+}
+
 // Browsers can't display HEIC/HEIF in <img> or draw it on a <canvas>, so the
 // file never shows up in the request. Convert to JPEG on import. heic2any is
 // imported lazily to keep its (large) wasm out of the main bundle.

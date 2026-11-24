@@ -29,6 +29,11 @@ npm run test:http
 # Tests of the Dashboard calculations (event = line, cost rule, YoY to date, SC%, fiscal calendar)
 npm run test:dashboard
 
+# Tests of the media predicates: is a `ticket_photos` row an image, a video or
+# an attachment? The sorting used to read the URL's EXTENSION, which an API url
+# does not have — every photo would have become a generic attachment.
+npm run test:media
+
 # Tests of the API layer being built in server/src (authorization model, Express
 # guards, audit-trail diff, Knex config). Pure logic, no database needed.
 npm run test:api
@@ -67,7 +72,7 @@ docker compose up --build -d
 docker compose --profile api up --build -d
 ```
 
-No linting is configured; `test:reports`, `test:dashboard` and `test:api` are the automated test suites (Node ≥ 22, no dependency).
+No linting is configured; `test:reports`, `test:dashboard`, `test:media`, `test:http` and `test:api` are the automated test suites (Node ≥ 22, no dependency).
 
 ## Architecture
 

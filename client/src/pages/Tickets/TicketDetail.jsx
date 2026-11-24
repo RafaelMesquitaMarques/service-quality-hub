@@ -15,7 +15,7 @@ import { usersApi } from '../../services/usersApi'
 import { PageHeader, Spinner, StatusBadge } from '../../components/ui'
 import { usePermissions } from '../../hooks/usePermissions'
 import { useThemeStore } from '../../store/themeStore'
-import { normalizeMediaFile, isVideoFile, isVideoUrl, MAX_VIDEO_BYTES, MAX_VIDEO_MB } from '../../utils/media'
+import { normalizeMediaFile, isVideoFile, isVideoMedia, isImageMedia, MAX_VIDEO_BYTES, MAX_VIDEO_MB } from '../../utils/media'
 import { formatDate, formatDateTime } from '../../utils/date'
 import { useCategories, useDepartments } from '../../hooks/useTaxonomy'
 import toast from 'react-hot-toast'
@@ -586,10 +586,11 @@ function LineCard({ line, occurrenceId, onUpdate, onDelete, plants, status, t, c
   const showLineCost  = ['service_desk','sd_waiting_info','quality_meeting','completed'].includes(status)
   const showLineClass = ['quality_meeting','completed'].includes(status)
 
-  const isVid       = p => p.media_type === 'video' || isVideoUrl(p.url)
-  const videoPhotos = (photos || []).filter(p =>  isVid(p))
-  const imgPhotos   = (photos || []).filter(p => !isVid(p) &&  p.url?.match(/\.(jpg|jpeg|png|gif|webp)/i))
-  const filePhotos  = (photos || []).filter(p => !isVid(p) && !p.url?.match(/\.(jpg|jpeg|png|gif|webp)/i))
+  // Le tri se fait sur `mime_type` d'abord, pas sur l'extension de l'URL :
+  // une photo servie par l'API n'en a pas. Voir `isImageMedia`.
+  const videoPhotos = (photos || []).filter(p =>  isVideoMedia(p))
+  const imgPhotos   = (photos || []).filter(p =>  isImageMedia(p))
+  const filePhotos  = (photos || []).filter(p => !isVideoMedia(p) && !isImageMedia(p))
 
   const completionLabel = line.completion_type === 'complete' ? t('ticket.complete_product')
     : line.completion_type === 'parts' ? t('ticket.parts_only') : null

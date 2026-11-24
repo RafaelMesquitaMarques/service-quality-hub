@@ -12,6 +12,7 @@
     "quality:import:test": "node server/scripts/import-quality.test.js",
     "test:reports": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test client/src/pages/Reports/engine/tests/reports.test.mjs",
     "test:dashboard": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test client/src/pages/Dashboard/tests/dashboard.test.mjs",
+    "test:media": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"client/src/utils/tests/*.test.mjs\"",
     "test:http": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"client/src/services/tests/*.test.mjs\"",
     "test:api": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"server/src/**/tests/*.test.mjs\"",
     "schema:sqlserver": "node server/scripts/schema-sqlserver.js",
