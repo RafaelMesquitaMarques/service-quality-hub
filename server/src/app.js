@@ -5,14 +5,9 @@ const express = require('express')
 const cors    = require('cors')
 const helmet  = require('helmet')
 
-const authRoutes    = require('./routes/auth')
-const ticketRoutes  = require('./routes/tickets')
-const photoRoutes   = require('./routes/photos')
-const meetingRoutes = require('./routes/meetings')
-const importRoutes  = require('./routes/import')
-const adminRoutes   = require('./routes/admin')
-// Nouvelle couche API : policy + service + repository, via Knex.
-// Cohabite avec ticketRoutes, qui passe encore par la clé de service.
+// La couche API : policy + service + repository, via Knex. Elle n'a plus de
+// voisine — les six anciennes routes qui passaient par la clé de service ont
+// été retirées le 2026-11-24, une fois le front entièrement bascule.
 const occurrenceRoutes = require('./routes/occurrences')
 const meetingApiRoutes = require('./routes/meetings-api')
 // Les cinq referentiels, montes chacun sur son adresse (voir monterRegistres).
@@ -43,15 +38,14 @@ app.get('/health', sante)
 app.get('/api/health', sante)
 
 // Routes
-app.use('/api/auth',           authRoutes)
-app.use('/api/tickets',        ticketRoutes)
-app.use('/api/tickets/:ticketId/photos', photoRoutes)
-// L'ancien module des réunions : clé de service, hors RLS, appelé par
-// personne. Déplacé sous /api/legacy pour laisser /api/meetings à la couche
-// API, qui le remplace. Conservé le temps de la bascule.
-app.use('/api/legacy/meetings', meetingRoutes)
-app.use('/api/import',         importRoutes)
-app.use('/api/admin',          adminRoutes)
+//
+// Ce qui n'est PLUS ici : /api/auth, /api/tickets, /api/tickets/:id/photos,
+// /api/legacy/meetings, /api/import et /api/admin. Six routes qui parlaient à
+// Supabase avec la CLÉ DE SERVICE, donc hors RLS, et que le navigateur
+// n'appelait plus depuis la bascule du front. Les garder revenait à exposer
+// un contournement complet de l'autorisation pour du code mort — et à
+// exiger cette clé sur chaque VM. L'invitation et la réinitialisation de mot
+// de passe, elles, passent par les fonctions edge de Supabase, pas par ici.
 app.use('/api/occurrences',    occurrenceRoutes)
 app.use('/api/meetings',       meetingApiRoutes)
 monterRegistres(app)

@@ -554,7 +554,13 @@ lines belong to the area that has not switched yet). Never key the switch off `V
 already set in production, to a Railway deployment that fails on every commit.
 See `docs/migration-azure/05-bascule-du-front.md`.
 
-**Server** (`server/.env`): `DATABASE_URL`, `DB_CLIENT`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `CORS_ORIGIN`, `PORT`, `PHOTO_STORAGE_ROOT`
+**Server**: `DATABASE_URL`, `DB_CLIENT`, `SUPABASE_URL`, `CORS_ORIGIN`, `PORT`, `PHOTO_STORAGE_ROOT`
+
+`server/.env` is **no longer tracked** (removed 2026-11-24, `.gitignore`
+covers it). It had been readable on public GitHub since at least September,
+with the Supabase service key and the JWT secret in it. `SUPABASE_SERVICE_KEY`
+now appears nowhere in the application — only `server/scripts/download-photos.js`
+and `import-quality.js` read it, from a workstation.
 
 **NOT `JWT_SECRET` any more.** Supabase signs its session tokens with a
 **private** key (ES256) and publishes the matching public one, so a shared
@@ -608,12 +614,27 @@ truncate rather than write a wrong type. See `docs/migration-azure/07-photos.md`
   2026-11-23, and the DEV runs the API layer against SQL Server since
   2026-11-24.
 
-  Turning it on needs `DATABASE_URL` and `DB_CLIENT=mssql`. **Not
-  `JWT_SECRET`** — tokens are verified against the project's public keys, so
-  `SUPABASE_URL` (whose compose default is already the public project url)
-  carries that. `SUPABASE_SERVICE_KEY` is no longer needed to BOOT either:
-  `db/client.js` builds its Supabase client on first use, and only the old
-  routes — which the browser no longer calls — ever reach it.
+  Turning it on needs `DATABASE_URL` and `DB_CLIENT=mssql`, and **nothing
+  else**. Not `JWT_SECRET` — tokens are verified against the project's public
+  keys, whose address comes from `SUPABASE_URL` (its compose default is
+  already the public project url). And not `SUPABASE_SERVICE_KEY`: the six
+  routes that used it were **removed on 2026-11-24**, once the front was
+  entirely switched.
+
+  Those six — `/api/auth`, `/api/tickets`, `/api/tickets/:id/photos`,
+  `/api/legacy/meetings`, `/api/import`, `/api/admin` — spoke to Supabase with
+  the SERVICE KEY, therefore outside RLS. Keeping them meant exposing a
+  complete authorization bypass for code the browser no longer called, and
+  requiring that key on every VM. Invitation and password reset go through
+  Supabase **edge functions**, not through these routes, so nothing of that
+  moved. Only two migration scripts still read the key, and they run from a
+  workstation.
+
+  That is also what finally let `server/.env` leave the repository: the
+  application needs none of its secrets any more. **Removing it from git does
+  not rotate the keys** — anything ever committed stays in the history, so the
+  Supabase service key and the old JWT secret must be rotated to be actually
+  revoked.
 
   **A trap paid for twice.** `WEB_PORT=8080` shipped UNCOMMENTED in
   `.env.example`, the one uncommented line in a file where everything else is
