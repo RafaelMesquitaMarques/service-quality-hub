@@ -2,10 +2,14 @@
 # mégarde des valeurs qui n'ont rien à y faire.
 #
 # ATTENTION : `.gitignore` n'a aucun effet sur un fichier DÉJÀ SUIVI.
-# `server/.env` et `client/.env.local` le sont depuis longtemps et le restent ;
-# les lister ici ne les retire pas et ne les protège pas. Leur sort est un
-# sujet à part (voir docs/migration-azure/), qui demande de vérifier d'abord
-# que rien en production ne dépend de leur présence dans le dépôt.
+# `server/.env` l'a été pendant des mois, avec la clé de service et l'ancien
+# secret JWT dedans, lisibles sur le GitHub public ; il est sorti du dépôt le
+# 2026-11-24, une fois que l'application a cessé d'avoir besoin de ces secrets.
+# Le retirer du suivi NE LES A PAS RÉVOQUÉS : tout ce qui a été commité reste
+# dans l'historique, donc les clés doivent être TOURNÉES pour l'être vraiment.
+#
+# `client/.env.local` reste suivi, et c'est volontaire : il ne porte que des
+# valeurs publiques (URL du projet et clé anon, dont l'accès est tenu par RLS).
 
 # Le vrai fichier d'override porte le chemin du partage interne et le mot de
 # passe du compte de service. Le modèle, lui, est suivi : il ne contient que
