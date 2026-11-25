@@ -111,8 +111,33 @@ function typeSqlServer(col, rapport) {
       return 'nvarchar(max)'
     default:
       rapport.aTraiter.push(`${col.table_name}.${col.column_name} : type « ${t} » SANS correspondance`)
+      // La colonne sera OMISE du CREATE TABLE. C'est pire qu'un défaut perdu :
+      // la table existe, l'application écrit dedans, et la colonne n'est nulle
+      // part. Jamais en silence.
+      bloquer(rapport,
+        `${col.table_name}.${col.column_name} : type « ${t} » sans correspondance, ` +
+        'la colonne serait ABSENTE de la table')
       return null
   }
+}
+
+/**
+ * Ce qui ne PEUT PAS être signalé puis laissé passer.
+ *
+ * « Signaler au lieu de laisser tomber en silence » est la bonne règle tant
+ * que la conséquence est incertaine. Elle ne suffit plus quand elle est
+ * certaine : une colonne NOT NULL privée de son défaut fera échouer TOUTE
+ * insertion, et une colonne sans type ne sera pas dans la table du tout. Dans
+ * ces deux cas le rapport arrive trop tard — il est lu après coup, s'il l'est.
+ *
+ * Payé le 2026-11-25 : les 63 contraintes DEFAULT manquaient sur le DEV et la
+ * QA, et rien ne s'en est aperçu avant la première tentative de création
+ * depuis l'application, un mois plus tard. Les lectures, le chargement de
+ * 20 354 lignes et le tableau de bord étaient tous bons.
+ */
+function bloquer(rapport, message) {
+  if (!rapport.bloquants) rapport.bloquants = []
+  rapport.bloquants.push(message)
 }
 
 /** Valeurs par défaut : seules les formes connues sont transposées. */
@@ -153,6 +178,15 @@ function defautSqlServer(col, rapport) {
   }
 
   rapport.aTraiter.push(`${col.table_name}.${col.column_name} : défaut « ${d} » NON transposé`)
+  // Sur une colonne NOT NULL, ce n'est plus un avertissement : l'application
+  // ne fournit pas cette valeur, donc chaque INSERT répondra « Cannot insert
+  // the value NULL ». Sur une colonne nullable, la perte est réelle mais
+  // n'empêche rien d'écrire — elle reste dans « à traiter ».
+  if (col.is_nullable === 'NO') {
+    bloquer(rapport,
+      `${col.table_name}.${col.column_name} : défaut « ${d} » non transposé sur ` +
+      'une colonne NOT NULL — toute insertion échouera')
+  }
   return null
 }
 
@@ -379,7 +413,7 @@ async function lireSchema(pg) {
 // ─── Génération ──────────────────────────────────────────────────────────────
 
 function generer(schema) {
-  const rapport = { decisions: [], aTraiter: [], sequences: [] }
+  const rapport = { decisions: [], aTraiter: [], sequences: [], bloquants: [] }
   const morceaux = []
 
   morceaux.push(`-- Schéma SQL Server, produit par server/scripts/schema-sqlserver.js
@@ -567,6 +601,28 @@ async function main() {
 
   const { sql, rapport } = generer(schema)
 
+  // Le rapport part sur stderr : la sortie standard reste du SQL exploitable.
+  const dire = (titre, lignes) => {
+    if (!lignes.length) return
+    console.error(`\n── ${titre} (${lignes.length}) ──`)
+    for (const l of lignes) console.error('  • ' + l)
+  }
+
+  // AVANT d'écrire quoi que ce soit. Un schéma qu'on sait cassé ne s'applique
+  // pas, et ne s'écrit pas davantage dans un fichier que quelqu'un exécutera
+  // demain en croyant le rapport lu.
+  if (rapport.bloquants.length > 0) {
+    dire('DÉCISIONS PRISES, à relire', rapport.decisions)
+    dire('À TRAITER À LA MAIN', rapport.aTraiter)
+    dire('BLOQUANT — le schéma produit serait inutilisable', rapport.bloquants)
+    console.error(
+      '\nRien n\'a été produit ni appliqué. Ces cas ne sont pas des\n' +
+      'avertissements : la conséquence est certaine, pas probable. Corrigez la\n' +
+      'traduction dans defautSqlServer() ou typeSqlServer(), puis relancez.')
+    process.exitCode = 1
+    return
+  }
+
   if (sortie) {
     fs.writeFileSync(sortie, sql, 'utf8')
     console.log(`Schéma écrit dans ${sortie} (${schema.tables.length} tables).`)
@@ -574,12 +630,6 @@ async function main() {
     process.stdout.write(sql)
   }
 
-  // Le rapport part sur stderr : la sortie standard reste du SQL exploitable.
-  const dire = (titre, lignes) => {
-    if (!lignes.length) return
-    console.error(`\n── ${titre} (${lignes.length}) ──`)
-    for (const l of lignes) console.error('  • ' + l)
-  }
   dire('DÉCISIONS PRISES, à relire', rapport.decisions)
   dire('À TRAITER À LA MAIN', rapport.aTraiter)
   console.error(`\n${schema.tables.length} tables converties.`)
@@ -588,9 +638,14 @@ async function main() {
   if (args.includes('--apply')) await appliquer(sql)
 }
 
-main().catch((e) => {
-  console.error('ERREUR :', String(e.message).replace(/:\/\/[^@]*@/, '://*****@'))
-  process.exitCode = 1
-})
+// Sous garde : sans elle, importer ce fichier pour en tester les fonctions
+// pures lance la conversion — donc une connexion à PostgreSQL — et le test
+// échoue sur une absence d'identifiants plutôt que sur ce qu'il vérifie.
+if (require.main === module) {
+  main().catch((e) => {
+    console.error('ERREUR :', String(e.message).replace(/:\/\/[^@]*@/, '://*****@'))
+    process.exitCode = 1
+  })
+}
 
-module.exports = { typeSqlServer, defautSqlServer, checkSqlServer, generer, CALCULEES }
+module.exports = { typeSqlServer, defautSqlServer, checkSqlServer, generer, CALCULEES, bloquer }

@@ -179,6 +179,47 @@ async function main() {
         String(row.occurrence_no))
     })
 
+    // ── 7 bis. Les valeurs par défaut existent-elles vraiment ? ────────────
+    //
+    // LE CONTRÔLE QUI MANQUAIT, et qui aurait épargné le 2026-11-25. Les 63
+    // contraintes DEFAULT n'existaient pas sur le DEV ni sur la QA, et rien
+    // ici ne pouvait s'en apercevoir : regardez les insertions ci-dessus,
+    // elles posent toutes `id: trx.raw('NEWID()')` à la main. Le chargement
+    // fait pareil, en fournissant chaque colonne explicitement. Le défaut
+    // manquant était donc contourné partout — sauf par l'application, qui
+    // elle n'envoie que les colonnes métier et répond 500.
+    //
+    // D'où la règle : insérer comme l'APPLICATION insère. Pas d'id, pas
+    // d'horodatage, pas de booléen — seulement ce que l'utilisateur saisit.
+    console.log('\n7 bis. Insertion « comme l application » (sans id ni horodatage)')
+    const SANS_DEFAUT = [
+      ['brands', { name: 'Sonde defaut' }, ['id', 'active', 'created_at', 'updated_at']],
+      ['departments', { name: 'Sonde defaut' }, ['id', 'active', 'created_at', 'updated_at']],
+      ['categories', { name: 'Sonde defaut' }, ['id', 'active', 'created_at', 'updated_at']],
+      ['clients', { name: 'Sonde defaut' }, ['id', 'active', 'created_at', 'updated_at']],
+      ['plants', { name: 'Sonde defaut' }, ['id', 'active', 'created_at']],
+      ['meetings', { meeting_date: '2099-01-15' }, ['id', 'type', 'created_at']],
+      ['tickets', { quality_issue: 'Sonde defaut', issue_reception_date: '2026-11-22' },
+        ['id', 'status', 'notification_sent', 'occurrence_no', 'created_at', 'updated_at']],
+    ]
+    for (const [table, saisie, attendues] of SANS_DEFAUT) {
+      await annule(db, async (trx) => {
+        let row = null
+        let erreur = null
+        try {
+          ;[row] = await trx(table).insert(saisie).returning(attendues)
+        } catch (e) {
+          erreur = e.message
+        }
+        verifier(`${table} : insertion sans les colonnes techniques`, !erreur,
+          erreur ? erreur.split('\n')[0].slice(0, 120) : '')
+        if (!row) return
+        const vides = attendues.filter(c => row[c] === null || row[c] === undefined)
+        verifier(`${table} : chaque colonne technique est remplie`, vides.length === 0,
+          vides.length ? 'laissées à NULL : ' + vides.join(', ') : attendues.join(', '))
+      })
+    }
+
     // ── 8. Les vues rendent-elles la même chose que PostgreSQL ? ───────────
     //
     // Mêmes entrées, les deux moteurs, même sortie. C'est la seule façon de

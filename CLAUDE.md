@@ -38,9 +38,15 @@ npm run test:media
 # guards, audit-trail diff, Knex config). Pure logic, no database needed.
 npm run test:api
 
+# Tests of the schema converter's pure functions: the thirteen default forms
+# that actually exist in production, and the rule that a NOT NULL column whose
+# default cannot be transposed STOPS the script.
+npm run test:schema
+
 # Converts the PostgreSQL schema to SQL Server, from the CATALOGUE of the live
 # database. Anything it cannot translate faithfully is REPORTED, never dropped
-# in silence — the closing report is the part to read, not the SQL.
+# in silence — and what would make the result UNUSABLE now stops the script
+# before it writes anything (see "Defaults", below).
 npm run schema:sqlserver -- --out schema.sql
 npm run schema:sqlserver -- --apply   # MSSQL_HOST / USER / PASSWORD / DATABASE
 
@@ -82,7 +88,7 @@ docker compose --profile api up --build -d
 # share path, nor the service account belong in it.
 ```
 
-No linting is configured; `test:reports`, `test:dashboard`, `test:media`, `test:http` and `test:api` are the automated test suites (Node ≥ 22, no dependency).
+No linting is configured; `test:reports`, `test:dashboard`, `test:media`, `test:http`, `test:api` and `test:schema` are the automated test suites (Node ≥ 22, no dependency) — 588 checks.
 
 ## Architecture
 
@@ -422,6 +428,39 @@ batches, then checked by `verify-schema-sqlserver.js`. Port 1433 is filtered
 from the workstation, so the target is reproduced in a container — same engine,
 same version, same codepage. See `docs/migration-azure/06-schema-sql-server.md`.
 
+**Defaults: the 63 DEFAULT constraints were missing on DEV and QA**, found
+2026-11-25 in the first minute of clicking through the write screens. Every
+creation answered **500** — `Cannot insert the value NULL into column
+'updated_at'`. Not one occurrence, line, meeting, report or registry entry
+could be created. Repaired by
+`server/src/db/migration_2026-11-25_sqlserver_defaults.sql`, generated from the
+PostgreSQL catalogue and replayable (each statement applies only if the column
+has no default yet).
+
+**Why six layers of checks all missed it, which is the part worth keeping.**
+The loader supplies every column explicitly, so it never touches a default.
+`verify-schema-sqlserver` inserted with `id: trx.raw('NEWID()')` — hand-written
+in every probe, so it worked around the very thing that was missing. And
+`verify:routes` passes on both engines because its writes are the ones that
+must be **refused**: they stop before the database. Each check was correct;
+none of them inserted the way the application inserts.
+
+Two fixes, both in place. The converter now **stops** instead of reporting when
+the consequence is certain: a NOT NULL column whose default cannot be
+transposed, or a column whose type has no equivalent (which would leave it out
+of the table entirely). "Report rather than drop silently" is the right rule
+while the consequence is uncertain — it is not enough when the result is
+guaranteed to be unusable, because the report is read afterwards, if at all.
+Nothing is written or applied in that case. And `verify-schema-sqlserver` grew
+section **7 bis**, which inserts the way the application does — no id, no
+timestamps, only the columns a user fills — then checks the technical columns
+came back filled. One check covers the whole family. `npm run test:schema`
+pins the rule down with the thirteen default forms production actually has.
+
+The cause is still open: all 13 forms are translatable by the current
+`defautSqlServer()`, and `--out` and `--apply` share the same SQL, so the
+deployed schema did not come from this version of the script.
+
 **SQL Server refuses multiple cascade paths**, PostgreSQL does not. Deleting an
 occurrence reaches `ticket_photos` twice — directly, and through
 `occurrence_lines`. The server rejects the second foreign key **with an empty
@@ -655,4 +694,16 @@ truncate rather than write a wrong type. See `docs/migration-azure/07-photos.md`
   request: nginx always starts and `/api` answers 502 while the API is off.
   Also `client_max_body_size 50m` — nginx caps at 1 MB and answers 413
   **without the application ever seeing the request**.
-- Azure DevOps repo `AI_CheckMate` = git remote `azure`. A push to its `dev` or `qa` branch **is a deployment** (DEV / QA servers): ask the user before each one. Its history starts with a template README commit unrelated to ours, so the Azure line is the local branch `azure-dev`: to sync, merge `main` into `azure-dev`, then `git push azure azure-dev:dev`. Never push `azure-dev` to `origin` (public GitHub).
+- Azure DevOps repo `AI_CheckMate` = git remote `azure`. A push to its `dev` or `qa` branch **is a deployment** (DEV / QA servers): ask the user before each one. Its history starts with a template README commit unrelated to ours, so the Azure line is the local branch `azure-dev`: to sync, merge `main` into `azure-dev`, then `git push azure azure-dev:dev` (or `:qa`). Never push `azure-dev` to `origin` (public GitHub).
+
+  **`main` on that remote is PRODUCTION** (confirmed by IT 2026-11-25: same
+  convention as the other app, and the pipeline is already wired to it). It
+  still points at the template README, so production has never been deployed —
+  one push would put 405 commits on a VM that has never run this app, and the
+  PROD database and `.env` are not ready. **Never push to `azure main` without
+  the user asking for a production deployment in those words.**
+
+  Three different things are called `main`, which is how an accident happens:
+  the local branch (our development line), `origin/main` (public GitHub →
+  **Vercel**, the production users actually use today), and `azure/main` (the
+  Azure PROD VM). `git push azure main` looks harmless and deploys production.
