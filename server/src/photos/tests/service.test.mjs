@@ -88,15 +88,36 @@ describe('ajout', () => {
   })
 
   test('un type refuse n atteint jamais le disque', async () => {
+    // Le PDF servait d'exemple ici, jusqu'a ce qu'il devienne acceptable — la
+    // production en porte 40. Le SVG prend sa place : il passait l'ancienne
+    // regle `^(image|video)/` et s'executait sur l'origine de l'application.
     const repo = fakeRepo()
     const st = fakeStorage()
     await assert.rejects(
       () => attachPhoto({
         repo, storage: st, occurrenceId: OCC, user,
-        file: { originalname: 'x.pdf', mimetype: 'application/pdf', size: 10, buffer: Buffer.from('x') },
+        file: { originalname: 'x.svg', mimetype: 'image/svg+xml', size: 10, buffer: Buffer.from('x') },
       }),
       ValidationError)
     assert.deepEqual(st.noms(), [])
+  })
+
+  test('un PDF est accepte, et range en `file`', async () => {
+    // 40 PDF, 8 xlsx, 2 courriels, 2 zip, 1 docx, 1 odt en production : des
+    // devis signes et des courriels de fournisseur. Les refuser au moment de
+    // la bascule retirerait une possibilite utilisee 55 fois.
+    const repo = fakeRepo()
+    const st = fakeStorage()
+    await attachPhoto({
+      repo, storage: st, occurrenceId: OCC, user, now: () => 7,
+      file: { originalname: 'devis.pdf', mimetype: 'application/pdf', size: 10, buffer: Buffer.from('x') },
+    })
+    // Ce qui a ete ECRIT, pas ce que le faux depot renvoie : son `update`
+    // repart de la ligne temoin, donc la valeur de retour ne dit rien d'ici.
+    const ecrit = repo.trouver('insert')[1]
+    assert.equal(ecrit.media_type, 'file')
+    assert.equal(ecrit.mime_type, 'application/pdf')
+    assert.deepEqual(st.noms(), ['write'])
   })
 
   test('LE FICHIER D ABORD, LA LIGNE ENSUITE', async () => {

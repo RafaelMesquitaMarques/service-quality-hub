@@ -93,7 +93,11 @@ export const photosApi = {
       name: file.name,
       path: chemin,
       line_id: lineId,
-      media_type: isVideoFile(file) ? 'video' : 'image',
+      // Trois familles, pas deux : un PDF n'est pas une image. La definition
+      // qui fait autorite est `categorieMedia` dans server/src/photos/storage.js
+      // — cette branche-ci ecrit dans le seau et disparait avec le drapeau.
+      media_type: isVideoFile(file) ? 'video'
+        : /^image\//i.test(file.type || '') ? 'image' : 'file',
     }
     // PAS de `.select().single()` ici, et c'est deliberé. L'ancien code ne
     // relisait pas la ligne, aucun des appelants ne lit la valeur de retour, et

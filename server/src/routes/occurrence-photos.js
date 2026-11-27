@@ -15,7 +15,7 @@ const { requireCan } = require('../middleware/authorize')
 const { gardeUuidParam, exigerUuids, estUuid } = require('../middleware/uuid')
 const { getKnex } = require('../db/knex')
 const { photoRepository } = require('../photos/repository')
-const { fileStorage, TAILLE_MAX } = require('../photos/storage')
+const { fileStorage, TAILLE_MAX, categorieMedia } = require('../photos/storage')
 const { listPhotos, getPhoto, attachPhoto, replacePhotoContent, deletePhoto } = require('../photos/service')
 const { ValidationError } = require('../errors')
 
@@ -118,12 +118,21 @@ router.get('/:photoId/content', requireCan('read', 'photos'), async (req, res, n
   const storage = fileStorage()
   res.setHeader('Content-Type', photo.mime_type || 'application/octet-stream')
   res.setHeader('Cache-Control', 'private, max-age=3600')
-  if (photo.name) {
-    // Le nom d'origine va dans l'en-tête, mais il vient de l'utilisateur :
-    // tout ce qui pourrait fermer la chaîne entre guillemets est retiré.
-    const sur = String(photo.name).replace(/[^\w.\- ]/g, '_')
-    res.setHeader('Content-Disposition', `inline; filename="${sur}"`)
-  }
+
+  // `inline` SEULEMENT pour ce qui s'affiche vraiment. Servi `inline` sur
+  // l'origine de l'application, un fichier déposé par un utilisateur s'exécute
+  // là où le jeton de session vit, dans `localStorage` — un SVG suffit, et
+  // `image/svg+xml` passait la validation d'avant. Tout le reste part en
+  // téléchargement.
+  //
+  // L'en-tête est posé MÊME SANS NOM de fichier : sans en-tête du tout, le
+  // navigateur affiche. C'était le cas de toute ligne dont `name` est NULL.
+  const afficher = categorieMedia(photo.mime_type, photo.path) !== 'file'
+  // Le nom d'origine vient de l'utilisateur : tout ce qui pourrait fermer la
+  // chaîne entre guillemets est retiré.
+  const sur = photo.name ? String(photo.name).replace(/[^\w.\- ]/g, '_') : ''
+  res.setHeader('Content-Disposition',
+    (afficher ? 'inline' : 'attachment') + (sur ? `; filename="${sur}"` : ''))
 
   const flux = storage.createReadStream(photo.path)
   flux.on('error', (err) => {

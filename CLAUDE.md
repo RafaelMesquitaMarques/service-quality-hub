@@ -88,7 +88,7 @@ docker compose --profile api up --build -d
 # share path, nor the service account belong in it.
 ```
 
-No linting is configured; `test:reports`, `test:dashboard`, `test:media`, `test:http`, `test:api` and `test:schema` are the automated test suites (Node ≥ 22, no dependency) — 588 checks.
+No linting is configured; `test:reports`, `test:dashboard`, `test:media`, `test:http`, `test:api` and `test:schema` are the automated test suites (Node ≥ 22, no dependency) — 603 checks.
 
 ## Architecture
 
@@ -678,8 +678,31 @@ video or attachment by the URL's **extension** — which an API url does not
 have. Every photo would have rendered as a generic attachment, with no error
 anywhere; the migration would have introduced the defect itself. `isImageMedia`
 / `isVideoMedia` (`utils/media.js`, `npm run test:media`) read `media_type`
-first, then `mime_type`, and fall back to the extension only for rows that
-still carry a bucket url — both forms have to coexist during the switch. `migration_2026-11-22_mime_type_width.sql` widened that column from 50 to 255
+only for the two answers it can give on its own — `video`, and `file` — then
+`mime_type`, and fall back to the extension for rows that still carry a bucket
+url; both forms have to coexist during the switch. Note what they do **not**
+do: `media_type === 'image'` never makes a row an image. That is why the 55
+attachments, every one of them labelled `image`, already render as attachments
+— the "broken thumbnail" this file and `07-photos.md` once claimed does not
+exist, and running the predicates on a PDF in all three states is what settled
+it.
+
+**Three families, not two** (2026-11-27). Production carries 55 rows that are
+neither image nor video — 40 PDFs, 8 xlsx, 2 Outlook emails, 2 zips, a docx,
+an odt — signed quotes and supplier emails, uploaded back when the browser
+wrote straight into the bucket. `validerFichier` accepted only
+`^(image|video)/`, so **switching the photos zone would have removed a
+capability people used 55 times**, silently. That prefix was also too wide: it
+covers `image/svg+xml`, and an SVG carries script — served `inline`, it ran on
+the application's **own origin**, where the session token lives in
+`localStorage`. The rule is now an explicit allow-list, and `categorieMedia`
+is the single place that says which family a type belongs to: the content
+route serves `inline` only for images and videos and makes everything else
+**download**, including rows with no `name`, which carried no
+`Content-Disposition` at all and therefore displayed. When `mime_type` is
+missing — all 1 584 rows today — it falls back to the path's extension, or
+turning the zone on before the migration would download every photo instead of
+showing it. `migration_2026-11-22_mime_type_width.sql` widened that column from 50 to 255
 (the Office types need up to 73) and was **applied on 2026-11-22**, on
 production and on the local SQL Server container; the script refuses to
 truncate rather than write a wrong type. See `docs/migration-azure/07-photos.md`.

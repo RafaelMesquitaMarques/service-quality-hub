@@ -19,7 +19,7 @@
 // avant de supprimer et les rend à l'appelant pour qu'il les efface après.
 
 const { NotFoundError } = require('../errors')
-const { cheminPour, validerFichier } = require('./storage')
+const { cheminPour, validerFichier, categorieMedia } = require('./storage')
 
 /**
  * L'adresse par laquelle une photo se lit.
@@ -91,7 +91,11 @@ async function attachPhoto({
       name: file.originalname || null,
       mime_type: file.mimetype,
       size_bytes: file.size,
-      media_type: String(file.mimetype).startsWith('video/') ? 'video' : 'image',
+      // `image`, `video` ou `file` — la même règle que celle qui décide
+      // `inline` ou `attachment` à la lecture. Avant, tout ce qui n'était pas
+      // une vidéo était rangé en « image », y compris un PDF : c'est ainsi que
+      // les 55 pièces jointes de la production portent toutes `image`.
+      media_type: categorieMedia(file.mimetype),
       uploaded_by: user ? user.id : null,
     })
     if (!photo) throw new Error('La création de la photo n\'a renvoyé aucune ligne')
@@ -153,7 +157,7 @@ async function replacePhotoContent({
       name: file.originalname || avant.name || null,
       mime_type: file.mimetype,
       size_bytes: file.size,
-      media_type: String(file.mimetype).startsWith('video/') ? 'video' : 'image',
+      media_type: categorieMedia(file.mimetype),
       url: urlPour(occurrenceId, photoId),
     })
     if (!photo) throw new NotFoundError('Photo introuvable')

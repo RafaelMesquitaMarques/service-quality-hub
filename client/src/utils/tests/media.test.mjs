@@ -35,6 +35,23 @@ test('tri des medias', async (t) => {
       assert.equal(piece({ mime_type: 'application/pdf', url: PAR_API }), true)
     })
 
+    await t.test('`media_type: file` suffit, même sans mime_type', () => {
+      // La troisième famille, posée à l'enregistrement par `categorieMedia`.
+      // Les 55 pièces jointes de la production portent « image » parce que le
+      // code d'avant ne connaissait que deux familles ; la migration des
+      // photos les remet à « file » dans la même passe que `mime_type`.
+      assert.equal(piece({ media_type: 'file', url: PAR_API }), true)
+      assert.equal(piece({ media_type: 'file', url: PAR_SEAU }), true)
+    })
+
+    await t.test('`media_type: image` ne force PAS une image', () => {
+      // C'est ce qui rend les 55 lignes mal étiquetées inoffensives : le tri
+      // lit `mime_type` puis l'extension, jamais `media_type` pour décider
+      // « image ». Un PDF étiqueté « image » reste une pièce jointe.
+      assert.equal(piece({ media_type: 'image', mime_type: 'application/pdf', url: PAR_API }), true)
+      assert.equal(piece({ media_type: 'image', url: PAR_SEAU.replace('.jpg', '.pdf') }), true)
+    })
+
     await t.test('SANS mime_type, une URL d\'API ne peut pas être devinée', () => {
       // Le cas qui justifie la migration : elle REMPLIT `mime_type`. Tant
       // qu'il est NULL, une adresse sans extension ne dit rien, et la photo

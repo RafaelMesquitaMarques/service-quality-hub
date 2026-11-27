@@ -65,6 +65,19 @@ leur URL Supabase.
 
 (Une de ces lignes est `tickets/test/test.jpg`, qui n'a jamais existé.)
 
+**Et l'écart grandit.** Recompté le 2026-11-27 en comparant les chemins de la
+base aux fichiers de la copie : **45 lignes sans fichier**, contre 24 cinq
+jours plus tôt, et 51 fichiers que plus aucune ligne ne réclame. Environ deux
+à trois lignes par jour. Ce n'est pas une raison de retélécharger maintenant —
+ce serait périmé pareil — mais une raison de le faire **le matin même**.
+
+Et contrairement à ce qu'on croirait, ce retéléchargement n'est **pas** bloqué
+par le départ de `server/.env` : le seau est PUBLIC. Un `curl` sans aucune clé
+rend le fichier — vérifié le 2026-11-27, et c'est exactement ce que cette
+tranche ferme. `download-photos.js` réclame `SUPABASE_SERVICE_KEY` seulement
+parce qu'il passe par l'API authentifiée de stockage ; la liste, elle, vient de
+la base.
+
 ### 2. `mime_type` est NULL sur les 1 563 lignes
 
 Le navigateur ne l'a jamais écrit. Tant que les fichiers sortaient du seau
@@ -88,24 +101,49 @@ couvre les deux cas, fichier présent et fichier absent — au lieu de supposer 
 
 ### 3. Le seau ne contient pas que des photos
 
+Relevé le 2026-11-27 sur les 1 584 lignes — **55 pièces jointes** :
+
 | | |
 |---|---|
-| pdf | 39 |
+| pdf | 40 |
 | xlsx | 8 |
 | msg (courriels Outlook) | 2 |
 | zip | 2 |
-| docx, odt | 1 chacun |
+| docx, odt, `.signedquote2` | 1 chacun |
 
 Ce sont des **pièces jointes de réclamations réelles** — devis signés,
 courriels de fournisseur. Elles doivent continuer de s'ouvrir, donc le script
-leur donne leur vrai type. Deux choses restent à décider, et elles ne sont pas
-du ressort d'un script de migration :
+leur donne leur vrai type.
 
-- elles portent toutes `media_type = 'image'`, donc l'écran les affiche en
-  vignette : une vignette cassée, déjà aujourd'hui ;
-- `validerFichier` n'accepte qu'images et vidéos (`^(image|video)/`) : **un
-  dépôt du même genre serait refusé aujourd'hui**. Ce qui existe a été déposé
-  avant cette règle.
+**Les deux questions qu'elles posaient sont tranchées (2026-11-27), et la
+première était mal posée.**
+
+**La vignette cassée n'existe pas.** Ce document affirmait que `media_type =
+'image'` fait afficher ces lignes en vignette. C'est faux : `isImageMedia` lit
+`mime_type`, puis l'extension de l'URL — **jamais `media_type`**, qui ne sert
+qu'à reconnaître une vidéo. Vérifié en exécutant les prédicats sur un PDF dans
+les trois états (seau, après migration, et `mime_type` resté NULL) : les trois
+rendent « pièce jointe ». L'étiquette est fausse en base, elle n'est lue nulle
+part. Elle est quand même remise à `file` par la migration, dans la passe qui
+écrit déjà `mime_type` — laisser « image » sur un PDF, c'est laisser un piège
+au prochain qui écrira `media_type === 'image'`.
+
+**`validerFichier` acceptait trop peu et trop à la fois.** Trop peu : basculer
+la zone photos avec `^(image|video)/` aurait retiré une possibilité utilisée
+55 fois, sans que rien ne le dise. Trop : ce préfixe couvre `image/svg+xml`, et
+un SVG porte du script — rendu `inline`, il s'exécutait sur l'**origine de
+l'application**, là où le jeton de session vit dans `localStorage`. La règle
+est désormais une **liste explicite** (images sans le SVG, vidéos, PDF, Office,
+OpenDocument, courriels, zip, csv, texte), et `categorieMedia` dit en un seul
+endroit à quelle famille un type appartient. La route de contenu s'en sert pour
+ne rendre `inline` que les images et les vidéos : **tout le reste part en
+téléchargement**, y compris les lignes sans `name`, qui n'avaient aucun
+`Content-Disposition` du tout et s'affichaient donc par défaut.
+
+Quand `mime_type` manque — c'est-à-dire sur les 1 584 lignes d'aujourd'hui —
+`categorieMedia` retombe sur l'extension du chemin. Sans ce repli, activer la
+zone avant la migration ferait **télécharger** chaque photo au lieu de
+l'afficher.
 
 Et une migration de schéma était nécessaire pour eux :
 `migration_2026-11-22_mime_type_width.sql`. La colonne acceptait **50**

@@ -49,6 +49,12 @@ export function isVideoMedia(photo) {
 
 export function isImageMedia(photo) {
   if (!photo || isVideoMedia(photo)) return false
+  // `file` est la TROISIEME famille, posee a l'enregistrement : un PDF, un
+  // xlsx, un courriel Outlook. La production en porte 55, toutes etiquetees
+  // « image » parce que le code d'avant ne connaissait que deux familles.
+  // Le dire ici evite de dependre de `mime_type`, qui est NULL sur toutes les
+  // lignes d'avant la migration.
+  if (photo.media_type === 'file') return false
   if (photo.mime_type) return /^image\//i.test(photo.mime_type)
   return IMAGE_RE.test((photo.url || '').split('?')[0])
 }

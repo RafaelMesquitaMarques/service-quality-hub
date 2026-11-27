@@ -261,13 +261,16 @@ async function main() {
       const famille = photo.media_type === 'video' ? 'video' : 'image'
       if (!type && document) {
         // Pas de comparaison avec `media_type` ici : il dit « image » pour tous
-        // ces fichiers, et c'est lui qui a tort. Le type réel est écrit, et la
-        // situation est signalée telle qu'elle est.
+        // ces fichiers, et c'est lui qui a tort. Le type réel est écrit, et
+        // `media_type` est remis d'aplomb dans la même passe — c'est la seule
+        // qui touche ces lignes, et laisser « image » sur un PDF, c'est laisser
+        // un piège pour le prochain qui écrira `media_type === 'image'`.
         compte.documents.push({ photo, ext, type: document })
         if (document.length > largeurMime) {
           compte.tropLong.push({ photo, type: document })
         } else {
           patch.mime_type = document
+          if (photo.media_type !== 'file') patch.media_type = 'file'
           compte.typesPoses++
         }
       } else if (!type) {

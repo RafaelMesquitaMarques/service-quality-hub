@@ -17,7 +17,8 @@ import os from 'node:os'
 import storage from '../storage.js'
 import errors from '../../errors.js'
 
-const { resoudre, cheminPour, validerFichier, racine, StorageError, TAILLE_MAX } = storage
+const { resoudre, cheminPour, validerFichier, racine, StorageError, TAILLE_MAX,
+        categorieMedia } = storage
 const { ValidationError } = errors
 
 const RACINE = path.join(os.tmpdir(), 'checkmate-test', 'dev')
@@ -128,8 +129,39 @@ describe('validation du fichier', () => {
     assert.doesNotThrow(() => validerFichier({ mimetype: 'video/mp4', size: 1000 }))
   })
 
+  test('les pieces jointes que la production porte deja passent', () => {
+    // 40 PDF, 8 xlsx, 2 courriels Outlook, 2 zip, 1 docx, 1 odt : des devis
+    // signes et des courriels de fournisseur, deposes du temps ou le
+    // navigateur ecrivait dans le seau sans passer par ici. Les refuser
+    // RETIRERAIT une possibilite utilisee 55 fois, au moment meme ou la zone
+    // photos bascule.
+    for (const type of [
+      'application/pdf',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'application/vnd.oasis.opendocument.text',
+      'application/vnd.ms-outlook',
+      'application/zip',
+    ]) {
+      assert.doesNotThrow(() => validerFichier({ mimetype: type, size: 10 }), String(type))
+    }
+  })
+
+  test('le SVG est refuse, lui qui passait avant', () => {
+    // `image/svg+xml` satisfaisait `^(image|video)/`. Un SVG porte du script,
+    // et la route de contenu le rendait `inline` — donc sur l'ORIGINE de
+    // l'application, la ou le jeton de session vit dans `localStorage`.
+    assert.throws(() => validerFichier({ mimetype: 'image/svg+xml', size: 10 }), ValidationError)
+  })
+
+  test('un parametre de charset ne fait pas rater le type', () => {
+    assert.doesNotThrow(() => validerFichier({ mimetype: 'text/csv; charset=utf-8', size: 10 }))
+    assert.doesNotThrow(() => validerFichier({ mimetype: 'IMAGE/JPEG', size: 10 }))
+  })
+
   test('le reste est refuse', () => {
-    for (const type of ['application/pdf', 'text/html', 'application/x-msdownload', '', null]) {
+    for (const type of ['text/html', 'application/x-msdownload',
+                        'application/javascript', 'image/svg+xml', '', null]) {
       assert.throws(() => validerFichier({ mimetype: type, size: 10 }), ValidationError, String(type))
     }
   })
@@ -141,5 +173,38 @@ describe('validation du fichier', () => {
   test('la borne de taille est appliquee', () => {
     assert.doesNotThrow(() => validerFichier({ mimetype: 'image/png', size: TAILLE_MAX }))
     assert.throws(() => validerFichier({ mimetype: 'image/png', size: TAILLE_MAX + 1 }), ValidationError)
+  })
+})
+
+describe('famille du media', () => {
+  // Une seule definition pour deux questions : quelle valeur poser dans
+  // `media_type`, et faut-il rendre le fichier `inline` ou le faire
+  // telecharger.
+  test('les trois familles', () => {
+    assert.equal(categorieMedia('image/png'), 'image')
+    assert.equal(categorieMedia('video/quicktime'), 'video')
+    assert.equal(categorieMedia('application/pdf'), 'file')
+  })
+
+  test('un SVG ne compte pas comme image, et c est ce qui decide inline', () => {
+    assert.equal(categorieMedia('image/svg+xml'), 'file')
+  })
+
+  test('sans type, l extension tranche — les 1 584 lignes d avant la migration', () => {
+    // `mime_type` est NULL sur toutes : sans ce repli, chaque photo d'avant
+    // se mettrait a se telecharger au lieu de s'afficher.
+    assert.equal(categorieMedia(null, 'tickets/o/1790259664325_0_p7v.jpeg'), 'image')
+    assert.equal(categorieMedia(null, 'tickets/o/1781792363042_line.MOV'), 'video')
+    assert.equal(categorieMedia(null, 'tickets/o/devis.pdf'), 'file')
+    assert.equal(categorieMedia(null, 'tickets/o/sans-extension'), 'file')
+  })
+
+  test('le chemin n est consulte QUE si le type manque', () => {
+    // Un PDF nomme « .jpg » reste un PDF : le type connu l'emporte.
+    assert.equal(categorieMedia('application/pdf', 'tickets/o/piege.jpg'), 'file')
+  })
+
+  test('un type inconnu vaut file, la famille qui ne s affiche pas', () => {
+    assert.equal(categorieMedia('application/x-inconnu'), 'file')
   })
 })
