@@ -437,6 +437,22 @@ could be created. Repaired by
 PostgreSQL catalogue and replayable (each statement applies only if the column
 has no default yet).
 
+**Its first version could not run** (sent to IT 2026-11-25, reported broken
+2026-11-27): every guard contained the literal text `OBJECT_ID(Ndbo. + table +
+)` — the names were never substituted — and the text defaults had lost their
+quotes (`DEFAULT Ntodo`). Version 2 (same path) is regenerated from the
+production dump with `defautSqlServer()` itself, and was run twice on a local
+copy stripped of every default: 65/65, identical to the converter's schema,
+app-style inserts pass. It adds `ticket_photos.media_type` (missed by v1) and
+the `tickets_occurrence_no_seq` sequence — **`occurrence_no` is nullable**, so
+without the sequence a creation raises no error, it just yields an occurrence
+with no number. `test:schema` now reads the file that gets sent, not the
+generator. **Applied by IT on DEV and QA on 2026-11-27: 65/65 on both**, and
+the write recette then passed end to end against QA through the API: creation
+answers 201 with `occurrence_no` drawn from the sequence and `updated_at`
+filled, the read back comes **through the view** with the three fiscal columns
+computed, and deleting the header takes the lines with it.
+
 **Why six layers of checks all missed it, which is the part worth keeping.**
 The loader supplies every column explicitly, so it never touches a default.
 `verify-schema-sqlserver` inserted with `id: trx.raw('NEWID()')` — hand-written
@@ -455,11 +471,26 @@ Nothing is written or applied in that case. And `verify-schema-sqlserver` grew
 section **7 bis**, which inserts the way the application does — no id, no
 timestamps, only the columns a user fills — then checks the technical columns
 came back filled. One check covers the whole family. `npm run test:schema`
-pins the rule down with the thirteen default forms production actually has.
+pins the rule down with the fourteen default forms production actually has.
 
-The cause is still open: all 13 forms are translatable by the current
-`defautSqlServer()`, and `--out` and `--apply` share the same SQL, so the
-deployed schema did not come from this version of the script.
+The cause is still open, but narrower since 2026-11-27. All 14 forms are
+translatable by the current `defautSqlServer()`, and `--out` and `--apply`
+share the same SQL, so the deployed schema did not come from this version of
+the script. The read-only diagnostic IT ran on both servers adds that it *did*
+come from the converter: `tickets_with_cost` is a VIEW, the three fiscal
+columns are computed, six foreign keys cascade, 14 foreign keys and 15 primary
+keys — the converter's schema exactly, on DEV and on QA. So the DEFAULTs alone
+were lost, not the conversion. That fits an earlier version of the script which
+did not emit them; it does not fit a schema built by hand.
+
+**And it corrected a conclusion that was wrong in an instructive way.** The
+write recette of 2026-11-27 found QA serving `tickets_with_cost` as a frozen
+TABLE, with NULL fiscal columns and no cascade — measured, and true of that
+database. "DEV probably has the same defects" was written beside those
+measurements, and read afterwards as one of them. It was a supposition, and it
+was false: DEV had always carried the converter's schema, and the QA that had
+been measured was an old data copy, since replaced by a restore from DEV. A
+defect measured on one server says nothing about another.
 
 **SQL Server refuses multiple cascade paths**, PostgreSQL does not. Deleting an
 occurrence reaches `ticket_photos` twice — directly, and through

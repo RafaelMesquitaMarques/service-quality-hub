@@ -10,6 +10,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
+import { readFileSync } from 'node:fs'
 
 const require = createRequire(import.meta.url)
 const { typeSqlServer, defautSqlServer } = require('../schema-sqlserver.js')
@@ -42,6 +43,9 @@ const DEFAUTS_REELS = [
   ["'quality_review'::character varying", "'quality_review'"],
   ["'private'::character varying", "'private'"],
   ["'not_started'::character varying", "'not_started'"],
+  // ticket_photos.media_type, NOT NULL : absente du relevé du 2026-11-25,
+  // retrouvée le 2026-11-27 dans le dump de production du 2026-11-18.
+  ["'image'::character varying", "'image'"],
 ]
 
 for (const [source, attendu] of DEFAUTS_REELS) {
@@ -107,4 +111,46 @@ test('un type sans correspondance BLOQUE : la colonne serait absente', () => {
   assert.equal(typeSqlServer(col, rapport), null)
   assert.equal(rapport.bloquants.length, 1)
   assert.match(rapport.bloquants[0], /ABSENTE/)
+})
+
+// ─── Le correctif lui-même ──────────────────────────────────────────────────
+//
+// La première version de migration_2026-11-25_sqlserver_defaults.sql était
+// inexécutable : la garde de chaque instruction contenait littéralement
+// `OBJECT_ID(Ndbo. + table + )` — le nom n'avait pas été substitué — et les
+// valeurs texte avaient perdu leurs apostrophes (`DEFAULT Ntodo`). Elle est
+// partie au TI telle quelle et n'a rien pu appliquer. Ces contrôles lisent le
+// fichier qu'on envoie, pas le générateur.
+
+const CORRECTIF = readFileSync(
+  new URL('../../src/db/migration_2026-11-25_sqlserver_defaults.sql', import.meta.url), 'utf8')
+
+const INSTRUCTIONS = [...CORRECTIF.matchAll(
+  /^IF NOT EXISTS \(SELECT 1 FROM sys\.columns WHERE object_id = OBJECT_ID\(N'dbo\.(\w+)'\) AND name = N'(\w+)' AND default_object_id <> 0\)\r?\n  ALTER TABLE \[dbo\]\.\[(\w+)\] ADD CONSTRAINT \[DF_(\w+)\] DEFAULT (.+) FOR \[(\w+)\];\r?$/gm)]
+
+test('correctif : chaque garde vise la colonne que son ALTER modifie', () => {
+  // 64 valeurs fixes + la séquence de occurrence_no.
+  assert.equal(INSTRUCTIONS.length, 65)
+  for (const [, tGarde, cGarde, tAlter, nom, , cAlter] of INSTRUCTIONS) {
+    assert.equal(tGarde, tAlter)
+    assert.equal(cGarde, cAlter)
+    assert.equal(nom, `${tAlter}_${cAlter}`)
+  }
+  const IF = CORRECTIF.match(/^IF NOT EXISTS/gm).length
+  assert.equal(IF, INSTRUCTIONS.length, 'aucune instruction de forme inattendue')
+})
+
+test('correctif : aucune valeur par défaut sans apostrophes', () => {
+  for (const [, , , table, , defaut, col] of INSTRUCTIONS) {
+    assert.match(defaut,
+      /^(NEWID\(\)|SYSDATETIMEOFFSET\(\)|0|1|'[a-z_]+'|\(NEXT VALUE FOR \[dbo\]\.\[\w+\]\))$/,
+      `${table}.${col} : DEFAULT ${defaut}`)
+  }
+  // Hors commentaires : l'en-tête cite le texte cassé pour l'expliquer.
+  const code = CORRECTIF.split(/\r?\n/).filter((l) => !l.startsWith('--')).join('\n')
+  assert.doesNotMatch(code, /\+ table \+|\+ colonne \+|DEFAULT N[a-z]/)
+})
+
+test('correctif : uniquement de l ASCII, ce qui sort intact d un courriel', () => {
+  assert.doesNotMatch(CORRECTIF, /[^\x00-\x7f]/)
 })
