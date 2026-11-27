@@ -473,15 +473,31 @@ timestamps, only the columns a user fills — then checks the technical columns
 came back filled. One check covers the whole family. `npm run test:schema`
 pins the rule down with the fourteen default forms production actually has.
 
-The cause is still open, but narrower since 2026-11-27. All 14 forms are
-translatable by the current `defautSqlServer()`, and `--out` and `--apply`
-share the same SQL, so the deployed schema did not come from this version of
-the script. The read-only diagnostic IT ran on both servers adds that it *did*
-come from the converter: `tickets_with_cost` is a VIEW, the three fiscal
-columns are computed, six foreign keys cascade, 14 foreign keys and 15 primary
-keys — the converter's schema exactly, on DEV and on QA. So the DEFAULTs alone
-were lost, not the conversion. That fits an earlier version of the script which
-did not emit them; it does not fit a schema built by hand.
+**The cause is not in the converter** (settled 2026-11-27). Re-run against the
+production catalogue, the script emits **65** DEFAULT constraints — the 64
+columns plus `tickets_occurrence_no_seq` — and the eleven lines that emit them
+are identical in **every committed version**, back to the first (`629df09`).
+No version of this script ever produced a schema without defaults. Everything
+else it produces matches what IT measured on DEV and QA: 15 primary keys, 14
+foreign keys, 6 of them cascading, and the computed columns (4 — three on
+`tickets`, one on `monthly_revenue`; the diagnostic counts only `tickets`).
+The deployed schema is this script's output **minus exactly one class of
+object**.
+
+What is still unknown is the step in between. The schema was never applied from
+a workstation — 1433 is filtered — so IT carried it to the servers, and this
+repository holds no record of what was sent or of what they ran. Losing the
+default constraints while keeping tables, types, computed columns, keys and
+cascade actions is the signature of a scripting or schema-compare tool with
+defaults excluded; it is not what a hand-built schema or this script produces.
+Only IT can say which tool.
+
+**The consequence is for PRODUCTION, not for the archaeology.** Built the same
+way, the production database would arrive without its defaults again, and
+nothing would show it until someone tried to create something. Two cheap
+guards: the read-only diagnostic now counts the default constraints, and a
+restore from a `.bak` carries them by construction where a re-scripted schema
+may not.
 
 **And it corrected a conclusion that was wrong in an instructive way.** The
 write recette of 2026-11-27 found QA serving `tickets_with_cost` as a frozen
