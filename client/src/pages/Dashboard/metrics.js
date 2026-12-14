@@ -437,13 +437,18 @@ export function linearTrend(points) {
 }
 
 // ── Camembert : petites parts regroupées ──
-// Les parts STRICTEMENT sous `threshold` sont fusionnées en une seule part
+// Le seuil est une PART du total dessiné (`share` = 0.01 pour 1 %), pas un
+// montant : un camembert montre des proportions, et 5 000 $ valait 0,26 % du
+// total sur une année complète mais 39 % sur décembre seul. Une part qui pèse
+// moins que `share` du total est illisible quelle que soit l'année ou le filtre.
+// Les parts STRICTEMENT sous le seuil sont fusionnées en une seule part
 // (key OTHERS) placée en dernier, plutôt que retirées : le camembert continue de
 // totaliser le coût annoncé dans le sous-titre et l'export. Une seule petite part
 // reste telle quelle — la renommer « Autres » cacherait son nom sans rien gagner.
 // Et si TOUTES les parts sont sous le seuil (début d'année : décembre seul), rien
 // n'est regroupé : le camembert deviendrait un disque gris unique.
-export function groupSmallSlices(rows, threshold) {
+export function groupSmallSlices(rows, share) {
+  const threshold = rows.reduce((s, r) => s + r.cost, 0) * share
   const small = rows.filter(r => r.cost < threshold)
   if (small.length < 2 || small.length === rows.length) return { rows, grouped: [] }
   return {

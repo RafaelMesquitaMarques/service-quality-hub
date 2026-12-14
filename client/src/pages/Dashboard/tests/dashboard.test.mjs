@@ -530,22 +530,29 @@ test('tendance : les mois à 0 comptent (pas ignorés comme vides)', () => {
 })
 
 // ── Camembert : petites parts regroupées ─────────────────────────────────────
-test('camembert : parts < seuil fusionnées en une seule, total conservé', () => {
-  const rows = [{ key: 'a', cost: 9000 }, { key: 'b', cost: 5000 }, { key: 'c', cost: 4999 }, { key: 'd', cost: 140 }]
-  const { rows: out, grouped } = groupSmallSlices(rows, 5000)
-  assert.deepEqual(out.map(r => r.key), ['a', 'b', OTHERS])  // 5 000 pile reste visible
-  assert.equal(out[2].cost, 5139)
+test('camembert : parts < 1 % du total fusionnées en une seule, total conservé', () => {
+  const rows = [{ key: 'a', cost: 9000 }, { key: 'b', cost: 100 }, { key: 'c', cost: 50 }, { key: 'd', cost: 1 }]
+  // total 9 151 → seuil 91,51 : b (100) reste, c et d partent
+  const { rows: out, grouped } = groupSmallSlices(rows, 0.01)
+  assert.deepEqual(out.map(r => r.key), ['a', 'b', OTHERS])
+  assert.equal(out[2].cost, 51)
   assert.equal(out[2].count, 2)
   assert.deepEqual(grouped.map(r => r.key), ['c', 'd'])
   assert.equal(out.reduce((s, r) => s + r.cost, 0), rows.reduce((s, r) => s + r.cost, 0))
 })
 test('camembert : une seule petite part n’est pas renommée « Autres »', () => {
   const rows = [{ key: 'a', cost: 9000 }, { key: 'b', cost: 10 }]
-  assert.deepEqual(groupSmallSlices(rows, 5000), { rows, grouped: [] })
+  assert.deepEqual(groupSmallSlices(rows, 0.01), { rows, grouped: [] })
 })
-test('camembert : toutes les parts sous le seuil (début d’année) → rien de regroupé', () => {
-  const rows = [{ key: 'a', cost: 4000 }, { key: 'b', cost: 3000 }, { key: 'c', cost: 10 }]
-  assert.deepEqual(groupSmallSlices(rows, 5000), { rows, grouped: [] })
+test('camembert : le seuil suit le total — mêmes proportions, même regroupement à toute échelle', () => {
+  const small = [{ key: 'a', cost: 900 }, { key: 'b', cost: 5 }, { key: 'c', cost: 5 }]
+  const big = small.map(r => ({ ...r, cost: r.cost * 1000 }))
+  assert.deepEqual(groupSmallSlices(small, 0.01).grouped.map(r => r.key), ['b', 'c'])
+  assert.deepEqual(groupSmallSlices(big, 0.01).grouped.map(r => r.key), ['b', 'c'])
+})
+test('camembert : toutes les parts sous le seuil → rien de regroupé', () => {
+  const rows = [{ key: 'a', cost: 30 }, { key: 'b', cost: 30 }, { key: 'c', cost: 40 }]
+  assert.deepEqual(groupSmallSlices(rows, 0.5), { rows, grouped: [] })
 })
 test('marques par mois : chaque rangée porte son mois fiscal (abscisse de la tendance)', () => {
   const d = run(sample(), null)

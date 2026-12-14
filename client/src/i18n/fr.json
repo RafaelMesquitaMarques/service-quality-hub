@@ -230,7 +230,7 @@
     "trendline": "Ligne de tendance",
     "trendline_hint": "Droite des moindres carrés sur les mois complets de l'année affichée (le mois en cours n'entre pas dans le calcul). Au moins 3 mois.",
     "trend_series": "Tendance FY{{fy}}",
-    "pie_group_small": "Regrouper < {{threshold}}",
+    "pie_group_small": "Regrouper < {{pct}} %",
     "pie_group_small_hint": "Regroupés : {{list}}",
     "pie_small_group": "Autres ({{count}})"
   },

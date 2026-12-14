@@ -41,7 +41,7 @@ const STATUS_COLORS = {
 // le rechargeait pendant 10 minutes, ni ensuite tant qu'on ne changeait pas de page.
 // Préférences d'affichage gardées d'une visite à l'autre (Sylvain : en fin
 // d'année, il les coche à chaque réunion sinon).
-const PIE_SMALL_THRESHOLD = 5000
+const PIE_SMALL_SHARE = 0.01   // parts < 1 % du total regroupées
 const TREND_COLOR = '#0F172A'
 const TREND_COLOR_DARK = '#F8FAFC'
 function useStoredFlag(key, initial = false) {
@@ -452,12 +452,12 @@ export default function Dashboard() {
   // stacked down each side (Excel-style) instead of piling up near 12 o'clock.
   // Parts négatives (crédit > coûts) : sans surface dans un camembert, elles
   // restent dans le total et l'export mais ne sont pas dessinées.
-  // Option « < 5 000 $ regroupés » : une seule part grise au lieu d'une dizaine
+  // Option « parts < 1 % regroupées » : une seule part grise au lieu d'une dizaine
   // de fines tranches illisibles — le total dessiné reste le total annoncé.
-  const pieSmall = groupSmallSlices(deptCostData.filter(x => x.cost > 0), PIE_SMALL_THRESHOLD)
+  const pieSmall = groupSmallSlices(deptCostData.filter(x => x.cost > 0), PIE_SMALL_SHARE)
   const canGroupSmall = pieSmall.grouped.length > 0
   const pieData = (groupSmall ? pieSmall.rows : deptCostData.filter(x => x.cost > 0)).map(x => (x.key === OTHERS
-    ? { ...x, name: t('dashboard.pie_small_group', { count: x.count, threshold: money(PIE_SMALL_THRESHOLD) }) } : x))
+    ? { ...x, name: t('dashboard.pie_small_group', { count: x.count }) } : x))
   const PIE_H = 520, PIE_R = 140, PIE_MARGIN_Y = 12
   const PIE_CY = PIE_MARGIN_Y + (PIE_H - 2 * PIE_MARGIN_Y) / 2
   const pieInk = dark ? '#e6edf3' : '#111827'
@@ -850,7 +850,7 @@ export default function Dashboard() {
               {canGroupSmall && (
                 <Toggle checked={groupSmall} onChange={setGroupSmall}
                   title={t('dashboard.pie_group_small_hint', { list: pieSmall.grouped.map(x => `${x.name} ${money(x.cost)}`).join(', ') })}>
-                  {t('dashboard.pie_group_small', { threshold: money(PIE_SMALL_THRESHOLD) })}
+                  {t('dashboard.pie_group_small', { pct: PIE_SMALL_SHARE * 100 })}
                 </Toggle>
               )}
               <button onClick={exportDeptCosts}
