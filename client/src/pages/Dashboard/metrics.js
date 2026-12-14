@@ -343,7 +343,7 @@ export function computeDashboard({ cur, prev, revenueRows, filters, today, cmpRa
     ...(hasOthers ? [{ dataKey: 'b_others', key: OTHERS, name: othersLabel }] : [])]
   const seriesOf = new Map(brandSeries.map(s => [s.key, s.dataKey]))
   const brandRows = inPeriod.map(m => {
-    const row = { name: m.name, total: 0 }
+    const row = { name: m.name, fm: m.fm, partial: m.partial, total: 0 }
     brandSeries.forEach(s => { row[s.dataKey] = 0 })
     for (const u of units) {
       if (u.fm !== m.fm || !u.events) continue
@@ -412,4 +412,43 @@ export function sanitizeFilters(filters, options) {
   if (!ok(filters.brand, options.brands.map(o => o.value))) next.brand = ALL
   if (!ok(filters.status, options.statuses)) next.status = ALL
   return next
+}
+
+// ── Ligne de tendance (moindres carrés) ──
+// points : [{ x, y, use }] — x = mois fiscal (pas l'index : un mois sans revenu
+// ou sans événement manque dans certaines séries, et l'écart doit compter).
+// Seuls les points `use` (y connu, mois complet) servent à l'ajustement : le mois
+// en cours, partiel, tirerait la pente vers le bas. La droite est ensuite tracée
+// sur TOUS les points qui ont une valeur, mois partiel compris.
+// Moins de MIN_TREND_POINTS mois utilisables : pas de tendance (null) — deux
+// points donnent toujours une droite parfaite, qui ne dit rien.
+export const MIN_TREND_POINTS = 3
+export function linearTrend(points) {
+  const fit = points.filter(p => p.use && p.y != null && Number.isFinite(Number(p.y)))
+  if (fit.length < MIN_TREND_POINTS) return null
+  const n = fit.length
+  const mx = fit.reduce((s, p) => s + p.x, 0) / n
+  const my = fit.reduce((s, p) => s + Number(p.y), 0) / n
+  const sxx = fit.reduce((s, p) => s + (p.x - mx) ** 2, 0)
+  if (!sxx) return null
+  const slope = fit.reduce((s, p) => s + (p.x - mx) * (Number(p.y) - my), 0) / sxx
+  const at = x => my + slope * (x - mx)
+  return { slope, values: points.map(p => (p.y == null ? null : at(p.x))) }
+}
+
+// ── Camembert : petites parts regroupées ──
+// Les parts STRICTEMENT sous `threshold` sont fusionnées en une seule part
+// (key OTHERS) placée en dernier, plutôt que retirées : le camembert continue de
+// totaliser le coût annoncé dans le sous-titre et l'export. Une seule petite part
+// reste telle quelle — la renommer « Autres » cacherait son nom sans rien gagner.
+// Et si TOUTES les parts sont sous le seuil (début d'année : décembre seul), rien
+// n'est regroupé : le camembert deviendrait un disque gris unique.
+export function groupSmallSlices(rows, threshold) {
+  const small = rows.filter(r => r.cost < threshold)
+  if (small.length < 2 || small.length === rows.length) return { rows, grouped: [] }
+  return {
+    rows: [...rows.filter(r => r.cost >= threshold),
+      { key: OTHERS, cost: small.reduce((s, r) => s + r.cost, 0), count: small.length }],
+    grouped: small,
+  }
 }

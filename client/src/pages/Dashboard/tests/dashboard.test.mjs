@@ -9,7 +9,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
-  buildUnits, computeDashboard, sanitizeFilters, brandKey, isTitled,
+  buildUnits, computeDashboard, sanitizeFilters, brandKey, isTitled, linearTrend, groupSmallSlices,
   NONE, ALL, OTHERS, BRAND_SERIES,
 } from '../metrics.js'
 import {
@@ -502,4 +502,52 @@ test('récentes : à date égale, ordre des id ; non chiffrées comptées sur le
   assert.deepEqual(r.recent.map(x => x.id), ['a-1', 'b-2'])
   assert.equal(r.kpi.uncosted, 1)
   assert.equal(run({ tickets: [a, b], lines: [] }, null, { filters: { department: 'Supplier' } }).kpi.uncosted, 0)
+})
+
+// ── Ligne de tendance ────────────────────────────────────────────────────────
+test('tendance : droite exacte sur des points alignés, mois partiel exclu de l’ajustement', () => {
+  const pts = [1, 2, 3, 4].map(x => ({ x, y: 10 + 2 * x, use: true }))
+  pts.push({ x: 5, y: 1, use: false })                      // mois en cours, partiel
+  const tr = linearTrend(pts)
+  assert.equal(tr.slope, 2)
+  assert.deepEqual(tr.values, [12, 14, 16, 18, 20])         // prolongée sur le partiel
+})
+test('tendance : x = mois fiscal, un mois manquant compte comme un écart', () => {
+  const tr = linearTrend([{ x: 1, y: 1, use: true }, { x: 2, y: 2, use: true }, { x: 5, y: 5, use: true }])
+  assert.equal(tr.slope, 1)
+})
+test('tendance : moins de 3 mois complets → aucune', () => {
+  assert.equal(linearTrend([{ x: 1, y: 3, use: true }, { x: 2, y: 5, use: true }, { x: 3, y: 9, use: false }]), null)
+  assert.equal(linearTrend([]), null)
+})
+test('tendance : un mois sans valeur reste sans point de tendance', () => {
+  const tr = linearTrend([{ x: 1, y: 0, use: true }, { x: 2, y: 0, use: true }, { x: 3, y: 0, use: true }, { x: 4, y: null, use: false }])
+  assert.deepEqual(tr.values, [0, 0, 0, null])
+})
+test('tendance : les mois à 0 comptent (pas ignorés comme vides)', () => {
+  const tr = linearTrend([{ x: 1, y: 6, use: true }, { x: 2, y: 0, use: true }, { x: 3, y: 0, use: true }])
+  assert.ok(tr.slope < 0)
+})
+
+// ── Camembert : petites parts regroupées ─────────────────────────────────────
+test('camembert : parts < seuil fusionnées en une seule, total conservé', () => {
+  const rows = [{ key: 'a', cost: 9000 }, { key: 'b', cost: 5000 }, { key: 'c', cost: 4999 }, { key: 'd', cost: 140 }]
+  const { rows: out, grouped } = groupSmallSlices(rows, 5000)
+  assert.deepEqual(out.map(r => r.key), ['a', 'b', OTHERS])  // 5 000 pile reste visible
+  assert.equal(out[2].cost, 5139)
+  assert.equal(out[2].count, 2)
+  assert.deepEqual(grouped.map(r => r.key), ['c', 'd'])
+  assert.equal(out.reduce((s, r) => s + r.cost, 0), rows.reduce((s, r) => s + r.cost, 0))
+})
+test('camembert : une seule petite part n’est pas renommée « Autres »', () => {
+  const rows = [{ key: 'a', cost: 9000 }, { key: 'b', cost: 10 }]
+  assert.deepEqual(groupSmallSlices(rows, 5000), { rows, grouped: [] })
+})
+test('camembert : toutes les parts sous le seuil (début d’année) → rien de regroupé', () => {
+  const rows = [{ key: 'a', cost: 4000 }, { key: 'b', cost: 3000 }, { key: 'c', cost: 10 }]
+  assert.deepEqual(groupSmallSlices(rows, 5000), { rows, grouped: [] })
+})
+test('marques par mois : chaque rangée porte son mois fiscal (abscisse de la tendance)', () => {
+  const d = run(sample(), null)
+  assert.deepEqual(d.breakdowns.brand.rows.map(r => r.fm), [2, 3])   // janv. (a) et févr. (b, c) ; d hors périmètre
 })

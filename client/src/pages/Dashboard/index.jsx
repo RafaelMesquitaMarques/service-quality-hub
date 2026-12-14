@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import {
-  BarChart, Bar, AreaChart, Area, PieChart, Pie, XAxis, YAxis, Tooltip,
+  ComposedChart, Bar, Line, AreaChart, Area, PieChart, Pie, XAxis, YAxis, Tooltip,
   ResponsiveContainer, Legend, ReferenceLine, Cell, CartesianGrid, LabelList,
 } from 'recharts'
 import { fetchDashboardYear, revenueApi, FISCAL_MONTH_ORDER, currentFiscalYear } from '../../services/api'
@@ -14,6 +14,7 @@ import { buildXlsxWithImage } from '../../utils/xlsxImage'
 import toast from 'react-hot-toast'
 import {
   computeDashboard, sanitizeFilters, inDashboardScope,
+  linearTrend, groupSmallSlices, OTHERS,
   ALL, TOLERANCE_PCT, SC_EXCLUDED_DEPT,
 } from './metrics'
 
@@ -38,6 +39,32 @@ const STATUS_COLORS = {
 // Rafraîchissement : un tableau de bord resté ouvert (en réunion, par exemple)
 // se met à jour au retour sur l'onglet et toutes les 5 minutes ; avant, rien ne
 // le rechargeait pendant 10 minutes, ni ensuite tant qu'on ne changeait pas de page.
+// Préférences d'affichage gardées d'une visite à l'autre (Sylvain : en fin
+// d'année, il les coche à chaque réunion sinon).
+const PIE_SMALL_THRESHOLD = 5000
+const TREND_COLOR = '#0F172A'
+const TREND_COLOR_DARK = '#F8FAFC'
+function useStoredFlag(key, initial = false) {
+  const [v, setV] = useState(() => {
+    try { const s = localStorage.getItem(key); return s == null ? initial : s === '1' } catch { return initial }
+  })
+  const set = next => { setV(next); try { localStorage.setItem(key, next ? '1' : '0') } catch { /* navigation privée */ } }
+  return [v, set]
+}
+
+function Toggle({ checked, onChange, icon, children, title }) {
+  return (
+    <label title={title} className={`inline-flex items-center gap-1.5 text-xs font-medium rounded-lg border px-2.5 py-1.5 cursor-pointer select-none transition-colors
+      ${checked
+        ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300'
+        : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-[#161B22] text-gray-600 dark:text-gray-300'}`}>
+      <input type="checkbox" className="accent-blue-600" checked={checked} onChange={e => onChange(e.target.checked)} />
+      {icon && <i className={`ti ${icon} text-sm`} aria-hidden="true" />}
+      {children}
+    </label>
+  )
+}
+
 const LIVE_QUERY = { staleTime: 60 * 1000, refetchOnWindowFocus: true, refetchInterval: 5 * 60 * 1000 }
 
 // Montants arrondis à l'affichage seulement ; négatif (crédit fournisseur) signé.
@@ -73,7 +100,7 @@ function ChartTooltip({ active, payload, label, dark, fmt }) {
       {label != null && label !== '' && (
         <div style={{ fontWeight: 700, marginBottom: 5, color: dark ? '#e6edf3' : '#111827' }}>{label}</div>
       )}
-      {payload.filter(p => p.value != null).map((p, i) => (
+      {payload.filter(p => p.value != null && p.type !== 'none').map((p, i) => (
         <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 7, lineHeight: 1.7 }}>
           <span style={{ width: 9, height: 9, borderRadius: 3, background: p.color || p.payload?.fill, flexShrink: 0 }} />
           <span style={{ color: dark ? '#9ca3af' : '#6b7280' }}>{p.name}</span>
@@ -187,6 +214,8 @@ export default function Dashboard() {
   const { dark } = useThemeStore()
 
   const deptPieRef = useRef(null)
+  const [showTrend, setShowTrend] = useStoredFlag('dashboard.trendline')
+  const [groupSmall, setGroupSmall] = useStoredFlag('dashboard.pieGroupSmall')
   const today = localISODate()
   const thisFY = currentFiscalYear()
   const [filters, setFilters] = useState(() => ({
@@ -293,6 +322,9 @@ export default function Dashboard() {
         <FilterSelect icon="ti-flag" value={filters.status} onChange={v => setFilter('status', v)}
           options={d.options.statuses.map(s => ({ value: s, label: t(`status.${s}`) }))} allLabel={t('ticket.status')} />
       </>}
+      <Toggle checked={showTrend} onChange={setShowTrend} icon="ti-trending-up" title={t('dashboard.trendline_hint')}>
+        {t('dashboard.trendline')}
+      </Toggle>
       <div className="ml-auto flex items-center gap-2 text-xs text-gray-400">
         {d && <span>{t('dashboard.showing_of', { n: d.kpi.occurrences, total: d.kpi.inScopeOccurrences })}</span>}
         {activeCount > 0 && (
@@ -364,12 +396,21 @@ export default function Dashboard() {
   const sparkCost   = inPeriod.map(m => Math.round(m.cost))
   const sparkDone   = inPeriod.map(m => m.done)
   const sparkScPct  = sc.months.map(m => m.pct)
-  const eventsByMonthData = months.map(m => ({
+  // Ligne de tendance de l'année affichée : ajustée sur les mois COMPLETS (le mois
+  // en cours tirerait la pente vers le bas), tracée jusqu'au dernier mois montré.
+  const withTrend = (rows, xOf, yOf, partialOf) => {
+    const tr = showTrend ? linearTrend(rows.map(r => ({ x: xOf(r), y: yOf(r), use: !partialOf(r) }))) : null
+    return tr ? rows.map((r, i) => ({ ...r, trend: tr.values[i] })) : rows
+  }
+  const eventsByMonthData = withTrend(months.map(m => ({
     name: m.partial ? `${m.name}*` : m.name,
     current: m.events || null,
     prev: m.prevEvents || null,
-  }))
-  const scPctData = sc.months.map(m => ({ name: m.partial ? `${m.name}*` : m.name, pct: m.pct, prevPct: m.prevPct }))
+    fm: m.fm, partial: m.partial, events: m.inPeriod ? m.events : null,   // 0 compte pour la tendance
+  })), r => r.fm, r => r.events, r => r.partial)
+  const scPctData = withTrend(
+    sc.months.map(m => ({ name: m.partial ? `${m.name}*` : m.name, pct: m.pct, prevPct: m.prevPct, fm: m.fm, partial: m.partial })),
+    r => r.fm, r => r.pct, r => r.partial)
   const coveredRange = sc.coveredMonths.length
     ? `${fmShort(sc.coveredMonths[0])}–${fmShort(sc.coveredMonths[sc.coveredMonths.length - 1])}` : ''
 
@@ -380,7 +421,8 @@ export default function Dashboard() {
   const topClientsCostData = breakdowns.topCustomersCost
   const statusData = breakdowns.status.map(s => ({ ...s, name: t(`status.${s.key}`) }))
   const brandSeries = breakdowns.brand.series
-  const brandTrendData = breakdowns.brand.rows
+  const brandTrendData = withTrend(breakdowns.brand.rows, r => r.fm, r => r.total, r => r.partial)
+  const trendOn = rows => rows.some(r => r.trend != null)
   // Σ des départements = coût total exactement (aucun arrondi avant la somme).
   const deptPieTotal = deptCostData.reduce((s, x) => s + x.cost, 0)
   // Départements au net négatif (crédit > coûts) : sans surface dans le
@@ -410,7 +452,12 @@ export default function Dashboard() {
   // stacked down each side (Excel-style) instead of piling up near 12 o'clock.
   // Parts négatives (crédit > coûts) : sans surface dans un camembert, elles
   // restent dans le total et l'export mais ne sont pas dessinées.
-  const pieData = deptCostData.filter(x => x.cost > 0)
+  // Option « < 5 000 $ regroupés » : une seule part grise au lieu d'une dizaine
+  // de fines tranches illisibles — le total dessiné reste le total annoncé.
+  const pieSmall = groupSmallSlices(deptCostData.filter(x => x.cost > 0), PIE_SMALL_THRESHOLD)
+  const canGroupSmall = pieSmall.grouped.length > 0
+  const pieData = (groupSmall ? pieSmall.rows : deptCostData.filter(x => x.cost > 0)).map(x => (x.key === OTHERS
+    ? { ...x, name: t('dashboard.pie_small_group', { count: x.count, threshold: money(PIE_SMALL_THRESHOLD) }) } : x))
   const PIE_H = 520, PIE_R = 140, PIE_MARGIN_Y = 12
   const PIE_CY = PIE_MARGIN_Y + (PIE_H - 2 * PIE_MARGIN_Y) / 2
   const pieInk = dark ? '#e6edf3' : '#111827'
@@ -557,7 +604,7 @@ export default function Dashboard() {
               subtitle={sc.verdict ? t('dashboard.sc_cost_subtitle') : t('dashboard.sc_filtered')}>
               {scPctData.length ? (
                 <ResponsiveContainer width="100%" height={240}>
-                  <BarChart data={scPctData} margin={{ top: 24 }} barCategoryGap="22%">
+                  <ComposedChart data={scPctData} margin={{ top: 24 }} barCategoryGap="22%">
                     <defs>
                       <linearGradient id="gradSc" x1="0" y1="0" x2="0" y2="1">
                         <stop offset="0%" stopColor="#3B82F6" stopOpacity={0.95} />
@@ -582,7 +629,12 @@ export default function Dashboard() {
                       {scPctData.map((entry, i) => <Cell key={i} fill={sc.verdict && entry.pct > TOLERANCE_PCT ? '#DC2626' : 'url(#gradSc)'} />)}
                       <LabelList dataKey="pct" position="top" offset={6} fontSize={9} fontWeight={700} fill={axisColor} formatter={pctLabel} />
                     </Bar>
-                  </BarChart>
+                    {trendOn(scPctData) && (
+                  <Line dataKey="trend" name={t('dashboard.trend_series', { fy: filters.fy })} type="linear"
+                    stroke={dark ? TREND_COLOR_DARK : TREND_COLOR} strokeWidth={2} strokeDasharray="6 4"
+                    dot={false} activeDot={false} tooltipType="none" isAnimationActive={false} legendType="plainline" connectNulls />
+                )}
+                  </ComposedChart>
                 </ResponsiveContainer>
               ) : (
                 <div className="flex flex-col items-center justify-center text-gray-400 text-xs" style={{ height: 180 }}>
@@ -621,7 +673,7 @@ export default function Dashboard() {
           title={t('dashboard.events_chart')}
           subtitle={`${hasPrev ? t('dashboard.events_subtitle', { fy: filters.fy, prev: prevFY }) : t('dashboard.events_subtitle_single', { fy: filters.fy })}${partialNote ? ` · ${partialNote}` : ''}`}>
           <ResponsiveContainer width="100%" height={260}>
-            <BarChart data={eventsByMonthData} margin={{ top: 22 }} barCategoryGap="20%">
+            <ComposedChart data={eventsByMonthData} margin={{ top: 22 }} barCategoryGap="20%">
               <CartesianGrid vertical={false} stroke={gridColor} />
               <XAxis dataKey="name" tick={{ fontSize: 11, fill: axisColor }} axisLine={false} tickLine={false} />
               <YAxis tick={{ fontSize: 11, fill: axisColor }} axisLine={false} tickLine={false} allowDecimals={false} />
@@ -635,7 +687,12 @@ export default function Dashboard() {
               <Bar dataKey="current" name={`FY${filters.fy}`} fill="#2563EB" radius={[4, 4, 0, 0]} maxBarSize={30}>
                 <LabelList dataKey="current" position="top" offset={6} fontSize={9} fontWeight={700} fill={axisColor} formatter={v => v || ''} />
               </Bar>
-            </BarChart>
+              {trendOn(eventsByMonthData) && (
+                  <Line dataKey="trend" name={t('dashboard.trend_series', { fy: filters.fy })} type="linear"
+                    stroke={dark ? TREND_COLOR_DARK : TREND_COLOR} strokeWidth={2} strokeDasharray="6 4"
+                    dot={false} activeDot={false} tooltipType="none" isAnimationActive={false} legendType="plainline" connectNulls />
+                )}
+            </ComposedChart>
           </ResponsiveContainer>
         </ChartCard>
 
@@ -644,7 +701,7 @@ export default function Dashboard() {
           title={t('dashboard.tickets_by_brand')} subtitle={t('dashboard.tickets_by_brand_subtitle')}>
           {brandTrendData.length ? (
             <ResponsiveContainer width="100%" height={270}>
-              <BarChart data={brandTrendData} margin={{ top: 28 }}>
+              <ComposedChart data={brandTrendData} margin={{ top: 28 }}>
                 <CartesianGrid vertical={false} stroke={gridColor} />
                 <XAxis dataKey="name" tick={{ fontSize: 11, fill: axisColor }} axisLine={false} tickLine={false} />
                 <YAxis tick={{ fontSize: 11, fill: axisColor }} axisLine={false} tickLine={false} allowDecimals={false}
@@ -661,7 +718,12 @@ export default function Dashboard() {
                     )}
                   </Bar>
                 ))}
-              </BarChart>
+                {trendOn(brandTrendData) && (
+                  <Line dataKey="trend" name={t('dashboard.trend_series', { fy: filters.fy })} type="linear"
+                    stroke={dark ? TREND_COLOR_DARK : TREND_COLOR} strokeWidth={2} strokeDasharray="6 4"
+                    dot={false} activeDot={false} tooltipType="none" isAnimationActive={false} legendType="plainline" connectNulls />
+                )}
+              </ComposedChart>
             </ResponsiveContainer>
           ) : <NoData />}
         </ChartCard>
@@ -674,7 +736,7 @@ export default function Dashboard() {
             right={<span className="text-xs text-gray-400">{deptCostData.length} {t('dashboard.departments')}</span>}>
             {deptCostData.length ? (
               <ResponsiveContainer width="100%" height={deptHeight}>
-                <BarChart data={deptCostData} layout="vertical" margin={{ left: 80 }}>
+                <ComposedChart data={deptCostData} layout="vertical" margin={{ left: 80 }}>
                   <defs>
                     <linearGradient id="gradAmber" x1="0" y1="0" x2="1" y2="0">
                       <stop offset="0%" stopColor="#FBBF24" /><stop offset="100%" stopColor="#F59E0B" />
@@ -685,7 +747,7 @@ export default function Dashboard() {
                   <YAxis dataKey="name" type="category" tick={{ fontSize: 11, fill: axisColor }} axisLine={false} tickLine={false} width={80} />
                   {tip(money)}
                   <Bar dataKey="cost" name={t('ticket.cost')} fill="url(#gradAmber)" radius={[0, 5, 5, 0]} maxBarSize={26} />
-                </BarChart>
+                </ComposedChart>
               </ResponsiveContainer>
             ) : <NoData />}
           </ChartCard>
@@ -695,7 +757,7 @@ export default function Dashboard() {
             right={<span className="text-xs text-gray-400">{plantCostData.length} {t('dashboard.plants_count')}</span>}>
             {plantCostData.length ? (
               <ResponsiveContainer width="100%" height={plantHeight}>
-                <BarChart data={plantCostData} layout="vertical" margin={{ left: 60 }}>
+                <ComposedChart data={plantCostData} layout="vertical" margin={{ left: 60 }}>
                   <defs>
                     <linearGradient id="gradViolet" x1="0" y1="0" x2="1" y2="0">
                       <stop offset="0%" stopColor="#A78BFA" /><stop offset="100%" stopColor="#7C3AED" />
@@ -706,7 +768,7 @@ export default function Dashboard() {
                   <YAxis dataKey="name" type="category" tick={{ fontSize: 11, fill: axisColor }} axisLine={false} tickLine={false} width={60} />
                   {tip(money)}
                   <Bar dataKey="cost" name={t('ticket.cost')} fill="url(#gradViolet)" radius={[0, 5, 5, 0]} maxBarSize={26} />
-                </BarChart>
+                </ComposedChart>
               </ResponsiveContainer>
             ) : <NoData />}
           </ChartCard>
@@ -717,7 +779,7 @@ export default function Dashboard() {
           <ChartCard icon="ti-users" color="#0891B2" title={t('dashboard.top_clients')} subtitle={t('dashboard.top_clients_subtitle')}>
             {topClientsData.length ? (
               <ResponsiveContainer width="100%" height={Math.max(220, topClientsData.length * 34)}>
-                <BarChart data={topClientsData} layout="vertical" margin={{ left: 140, right: 24 }}>
+                <ComposedChart data={topClientsData} layout="vertical" margin={{ left: 140, right: 24 }}>
                   <defs>
                     <linearGradient id="gradCyan" x1="0" y1="0" x2="1" y2="0">
                       <stop offset="0%" stopColor="#22D3EE" /><stop offset="100%" stopColor="#0891B2" />
@@ -729,7 +791,7 @@ export default function Dashboard() {
                   {tip()}
                   <Bar dataKey="count" name={t('dashboard.events')} fill="url(#gradCyan)" radius={[0, 5, 5, 0]} maxBarSize={24}
                     label={{ position: 'right', fontSize: 10, fill: axisColor }} />
-                </BarChart>
+                </ComposedChart>
               </ResponsiveContainer>
             ) : <NoData />}
           </ChartCard>
@@ -738,7 +800,7 @@ export default function Dashboard() {
             title={t('dashboard.top_clients_cost')} subtitle={t('dashboard.top_clients_cost_subtitle')}>
             {topClientsCostData.length ? (
               <ResponsiveContainer width="100%" height={Math.max(220, topClientsCostData.length * 34)}>
-                <BarChart data={topClientsCostData} layout="vertical" margin={{ left: 140, right: 48 }}>
+                <ComposedChart data={topClientsCostData} layout="vertical" margin={{ left: 140, right: 48 }}>
                   <defs>
                     <linearGradient id="gradEmerald" x1="0" y1="0" x2="1" y2="0">
                       <stop offset="0%" stopColor="#34D399" /><stop offset="100%" stopColor="#059669" />
@@ -751,7 +813,7 @@ export default function Dashboard() {
                   <Bar dataKey="cost" name={t('ticket.cost')} fill="url(#gradEmerald)" radius={[0, 5, 5, 0]} maxBarSize={24}>
                     <LabelList dataKey="cost" position="right" offset={6} fontSize={10} fill={axisColor} formatter={moneyK} />
                   </Bar>
-                </BarChart>
+                </ComposedChart>
               </ResponsiveContainer>
             ) : <NoData />}
           </ChartCard>
@@ -764,7 +826,7 @@ export default function Dashboard() {
             right={<span className="text-xs text-gray-400">{catData.length} {t('dashboard.categories')}</span>}>
             {catData.length ? (
               <ResponsiveContainer width="100%" height={catHeight}>
-                <BarChart data={catData} layout="vertical" margin={{ left: 110 }}>
+                <ComposedChart data={catData} layout="vertical" margin={{ left: 110 }}>
                   <defs>
                     <linearGradient id="gradBlue" x1="0" y1="0" x2="1" y2="0">
                       <stop offset="0%" stopColor="#60A5FA" /><stop offset="100%" stopColor="#2563EB" />
@@ -775,7 +837,7 @@ export default function Dashboard() {
                   <YAxis dataKey="name" type="category" tick={{ fontSize: 11, fill: axisColor }} axisLine={false} tickLine={false} width={110} />
                   {tip()}
                   <Bar dataKey="count" name={t('dashboard.events')} fill="url(#gradBlue)" radius={[0, 5, 5, 0]} maxBarSize={26} />
-                </BarChart>
+                </ComposedChart>
               </ResponsiveContainer>
             ) : <NoData />}
           </ChartCard>
@@ -784,10 +846,18 @@ export default function Dashboard() {
           title={t('dashboard.by_department')}
           subtitle={`FY${filters.fy}${filterSummary ? ` · ${filterSummary}` : ''} · ${money(deptPieTotal)}${pieExcludedNote ? ` · ${pieExcludedNote}` : ''}`}
           right={pieData.length ? (
-            <button onClick={exportDeptCosts}
-              className="btn-ghost text-xs py-1 px-2.5 inline-flex items-center gap-1">
-              <i className="ti ti-file-spreadsheet text-sm" aria-hidden="true" /> {t('dashboard.export_excel')}
-            </button>
+            <div className="flex items-center gap-2 flex-shrink-0">
+              {canGroupSmall && (
+                <Toggle checked={groupSmall} onChange={setGroupSmall}
+                  title={t('dashboard.pie_group_small_hint', { list: pieSmall.grouped.map(x => `${x.name} ${money(x.cost)}`).join(', ') })}>
+                  {t('dashboard.pie_group_small', { threshold: money(PIE_SMALL_THRESHOLD) })}
+                </Toggle>
+              )}
+              <button onClick={exportDeptCosts}
+                className="btn-ghost text-xs py-1 px-2.5 inline-flex items-center gap-1">
+                <i className="ti ti-file-spreadsheet text-sm" aria-hidden="true" /> {t('dashboard.export_excel')}
+              </button>
+            </div>
           ) : null}>
           {pieData.length ? (
             <div ref={deptPieRef}>
@@ -797,7 +867,7 @@ export default function Dashboard() {
                     outerRadius={PIE_R} paddingAngle={0} startAngle={90} endAngle={-270}
                     stroke={dark ? '#0D1117' : '#ffffff'} strokeWidth={1}
                     labelLine={false} label={renderPieLabel} isAnimationActive={false}>
-                    {pieData.map((x, i) => <Cell key={x.key} fill={DEPT_COLORS[i % DEPT_COLORS.length]} />)}
+                    {pieData.map((x, i) => <Cell key={x.key} fill={x.key === OTHERS ? OTHERS_COLOR : DEPT_COLORS[i % DEPT_COLORS.length]} />)}
                   </Pie>
                   {tip(money)}
                 </PieChart>

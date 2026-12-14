@@ -226,7 +226,13 @@
     "col_client": "Client",
     "events_subtitle_single": "FY{{fy}} · 1 event = 1 occurrence line",
     "prev_unavailable": "FY{{fy}} unavailable — no comparison",
-    "pie_excluded": "not in the pie (negative net): {{list}}"
+    "pie_excluded": "not in the pie (negative net): {{list}}",
+    "trendline": "Trendline",
+    "trendline_hint": "Least-squares line over the completed months of the displayed year (the current month is left out). At least 3 months.",
+    "trend_series": "Trend FY{{fy}}",
+    "pie_group_small": "Group < {{threshold}}",
+    "pie_group_small_hint": "Grouped: {{list}}",
+    "pie_small_group": "Others ({{count}})"
   },
   "meeting": {
     "title": "Weekly Review",
