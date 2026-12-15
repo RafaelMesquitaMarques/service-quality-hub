@@ -554,7 +554,9 @@ export default function Dashboard() {
   const scSub = sc.ytdPct == null
     ? (sc.revenueAvailable ? t('dashboard.revenue_missing') : t('dashboard.revenue_unavailable'))
     : sc.verdict
-      ? `${t('dashboard.tolerance')} ${TOLERANCE_PCT.toFixed(2)}% · ${coveredRange}`
+      // Le numérateur exclut déjà Client (isSc dans metrics.js) : la carte le dit,
+      // comme celle du coût total, sinon on croit que l'objectif compte les bris clients.
+      ? `excl. ${SC_EXCLUDED_DEPT} · ${t('dashboard.tolerance')} ${TOLERANCE_PCT.toFixed(2)}% · ${coveredRange}`
       : t('dashboard.sc_filtered')
   const scUncovered = sc.ytdPct != null && Math.round(sc.uncoveredScCost) !== 0
     ? t('dashboard.sc_uncovered', { amount: money(sc.uncoveredScCost) }) : null
